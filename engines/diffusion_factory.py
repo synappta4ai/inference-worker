@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import gc
+import inspect
 import json
 import logging
 import os
@@ -351,6 +352,95 @@ def _warmup_text_encoder(pipe, te, torch, dev=None) -> None:
     logger.info("[Factory] text encoder caliente en %.1f s", time.time() - t0)
 
 
+# ----------------------------------------------------------------------
+# Familias de video de alta gama (LTX-2.5 y MiniMax-H3)
+# ----------------------------------------------------------------------
+# Las dos existen en diffusers >= 0.40, que arrastra huggingface-hub 1.x y eso
+# rompe transformers 4.57 (pide hub < 1.0) — la pila que el instalador fija a
+# propósito porque hub 1.x cambia el layout de la caché de pesos. Por eso estas
+# familias se importan tarde y, si no están, el worker dice qué instalar en vez
+# de fallar con AttributeError en medio de la carga.
+MIN_HQ_DIFFUSERS = "0.40"
+
+
+def _import_pipeline_class(name: str):
+    """Clase del pipeline de video HQ, o RuntimeError con qué instalar."""
+    import diffusers
+
+    cls = getattr(diffusers, name, None)
+    if cls is None:
+        instalado = getattr(diffusers, "__version__", "desconocida")
+        raise RuntimeError(
+            f"este modelo necesita diffusers>={MIN_HQ_DIFFUSERS} "
+            f"(instalado: {instalado}): la clase {name} todavía no "
+            "existe. El instalador fija 0.36 porque diffusers 0.40 sube "
+            "huggingface-hub a 1.x y eso rompe transformers y la caché de "
+            "pesos. En un worker de video HQ: pip install -U diffusers "
+            "transformers."
+        )
+    return cls
+
+
+def _video_family(repo: str) -> str:
+    """Familia diffusers de video a partir del repo de pesos.
+
+    `ltx-2` / `ltx2` va antes que `ltx` a propósito: LTX-2.5 y LTX-Video 0.9
+    comparten prefijo y no comparten pipeline.
+    """
+    lower = (repo or "").lower()
+    if "ltx-2" in lower or "ltx2" in lower:
+        return "ltx2"
+    if "minimax" in lower:
+        return "minimax"
+    if "ltx" in lower:
+        return "ltx"
+    if "wan" in lower:
+        return "wan"
+    if "hunyuan" in lower:
+        return "hunyuan"
+    if "cogvideo" in lower:
+        return "cogvideo"
+    return ""
+
+
+def _load_minimax_pipeline(repo: str, use_gpu: bool, dtype_str: str):
+    """MiniMax-H3: ModularPipeline con workflow `t2va` (texto → video + audio).
+
+    No es un DiffusionPipeline: se cargan bloques por workflow y el
+    ComponentsManager mueve cada componente dentro y fuera de la GPU. Los
+    otros workflows (`fl2va`, `ref2va`) piden keyframes o referencias, que el
+    job del gateway no manda, así que sólo se sirve texto a video con audio.
+    """
+    import torch
+
+    ModularPipeline = _import_pipeline_class("ModularPipeline")
+    ComponentsManager = _import_pipeline_class("ComponentsManager")
+
+    dev = _device_for(use_gpu)
+    dtype = getattr(torch, device_mod.dtype_name(dtype_str, dev))
+
+    from model_ops import require_weights  # tardío: evita ciclo de imports
+
+    require_weights(repo)
+    kwargs: dict = {}
+    manager = None
+    if use_gpu:
+        # Los dos transformers (61,7 GB cada uno) no conviven en una GPU: el
+        # manager los sube por bloques y los devuelve a CPU al terminar.
+        manager = ComponentsManager()
+        kwargs["components_manager"] = manager
+
+    logger.info(
+        "[Factory] MiniMax-H3 %s · %s (%s)", repo, dev.describe(), dtype_str
+    )
+    pipe = ModularPipeline.from_pretrained(repo, workflow="t2va", **kwargs)
+    pipe.load_components(dtype=dtype)
+    if manager is not None:
+        manager.enable_auto_cpu_offload(device=dev.torch_device)
+        logger.info("[Factory] MiniMax-H3 por bloques fuera de la GPU")
+    return pipe
+
+
 def _load_video_pipeline(repo: str, use_gpu: bool, dtype_str: str):
     """Carga un pipeline de texto-a-video según su familia diffusers."""
     import torch
@@ -362,8 +452,8 @@ def _load_video_pipeline(repo: str, use_gpu: bool, dtype_str: str):
     )
 
     dev = _device_for(use_gpu)
-    lower = repo.lower()
-    wan = "wan" in lower
+    family = _video_family(repo)
+    wan = family == "wan"
     pedido = dtype_str
     if use_gpu and wan and dtype_str != "bfloat16":
         # Wan en fp16 satura al decodificar clips largos (5 bits de exponente
@@ -381,13 +471,17 @@ def _load_video_pipeline(repo: str, use_gpu: bool, dtype_str: str):
             "máquina funcionan SD-1.5 y SD-Turbo."
         )
     dtype = getattr(torch, device_mod.dtype_name(pedido, dev))
-    if "ltx" in lower:
+    if family == "minimax":
+        return _load_minimax_pipeline(repo, use_gpu, dtype_str)
+    if family == "ltx2":
+        cls = _import_pipeline_class("LTX2Pipeline")
+    elif family == "ltx":
         cls = LTXPipeline
-    elif "wan" in lower:
+    elif family == "wan":
         cls = WanPipeline
-    elif "hunyuan" in lower:
+    elif family == "hunyuan":
         cls = HunyuanVideoPipeline
-    elif "cogvideo" in lower:
+    elif family == "cogvideo":
         cls = CogVideoXPipeline
     else:
         raise ValueError(f"familia de video no soportada para {repo}")
@@ -604,11 +698,142 @@ def _video_dims(req, spec: ModelSpec) -> tuple[int, int]:
     return _round_to_step(short * target_w / target_h), short
 
 
+def _accepts_step_callback(pipe) -> bool:
+    """¿El `__call__` del pipeline acepta `callback_on_step_end`?
+
+    LTX-2/2.5 y los ModularPipeline no exponen el mismo gancho que Wan o LTX
+    0.9: pasárselo a ciegas revienta con TypeError. Con esto la cancelación
+    sigue funcionando donde existe y el resto reporta progreso por etapa.
+    """
+    try:
+        params = inspect.signature(pipe.__call__).parameters
+    except (TypeError, ValueError):  # firmas que Python no puede leer
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return "callback_on_step_end" in params
+    return "callback_on_step_end" in params
+
+
+def _mux_video(frames, out_path: str, fps: int, report: Callable,
+               audio=None, sample_rate=None) -> None:
+    """Escribe el MP4; con audio lo mezcla con el encoder de diffusers.
+
+    LTX-2.5 y MiniMax-H3 devuelven video y sonido del mismo paso de denoising.
+    Tirar el audio dejaba clips mudos, así que cuando viene se mezcla acá.
+    """
+    if audio is None:
+        import imageio
+
+        with imageio.get_writer(
+            out_path, fps=fps, codec="libx264", quality=7,
+            pixelformat="yuv420p",
+        ) as writer:
+            for i, frame in enumerate(frames):
+                import numpy as _np
+
+                arr = frame if isinstance(frame, _np.ndarray) else _np.asarray(frame)
+                writer.append_data(arr)
+                if i % 24 == 0:
+                    report(90 + (i / max(1, len(frames))) * 8.0, "POSTPROCESSING")
+        return
+
+    from diffusers.utils import encode_video
+
+    encode_video(
+        frames, fps=fps, output_path=out_path, audio=audio,
+        audio_sample_rate=sample_rate,
+    )
+    report(98.0, "POSTPROCESSING")
+
+
+def _run_high_quality_video(pipe, req, spec: ModelSpec, out_dir: str,
+                            report: Callable, cancel, steps: int,
+                            family: str):
+    """LTX-2.5 y MiniMax-H3: video con audio, llamada por familia.
+
+    Las dos devuelven el sonido junto al video, pero con contratos distintos:
+    LTX-2 devuelve `(video, audio)` con `return_dict=False`; MiniMax-H3 es un
+    ModularPipeline y devuelve un dict con `videos`, `audio` y `sampling_rate`.
+    """
+    import numpy as np
+
+    frames = _video_frames(req.num_frames)
+    fps = max(1, int(req.fps or 24))
+    width, height = _video_dims(req, spec)
+    report(0.0, "GENERATING")
+
+    generator = device_mod.generator(req.seed) if req.seed else None
+    etiqueta = getattr(spec, "key", "") or spec.repo
+    logger.info(
+        "[Factory] %s %sx%s con %s frames (%s)",
+        etiqueta, width, height, frames, family,
+    )
+
+    if family == "minimax":
+        # t2va no acepta lienzo ni pasos por llamada: el workflow trae su
+        # propio reloj (24 fps) y su resolución de referencia.
+        kwargs = dict(
+            prompt=req.prompt or "",
+            num_frames=frames,
+            output=["videos", "audio", "sampling_rate"],
+        )
+        if generator is not None:
+            kwargs["generator"] = generator
+        result = pipe(**kwargs) or {}
+        video = result.get("videos")
+        if video is None or len(video) == 0:
+            raise RuntimeError("MiniMax-H3 no devolvió frames")
+        frames_out = video[0]
+        audio = result.get("audio")
+        sample_rate = result.get("sampling_rate")
+    else:
+        kwargs = dict(
+            prompt=req.prompt or "",
+            width=width,
+            height=height,
+            num_frames=frames,
+            frame_rate=float(fps),
+            num_inference_steps=steps,
+            output_type="np",
+            return_dict=False,
+        )
+        if spec.guidance_scale:
+            kwargs["guidance_scale"] = spec.guidance_scale
+        if (req.negative_prompt or "").strip():
+            kwargs["negative_prompt"] = req.negative_prompt
+        if generator is not None:
+            kwargs["generator"] = generator
+        result = pipe(**kwargs)
+        # (video, audio): el audio puede venir en None si el pipeline no lo trae.
+        video, audio = (result + (None,))[:2] if isinstance(result, tuple) else (
+            getattr(result, "frames", None), getattr(result, "audio", None))
+        if video is None:
+            raise RuntimeError(f"{etiqueta} no devolvió frames")
+        frames_out = video[0] if isinstance(video, (list, tuple)) else np.asarray(video)
+        sample_rate = getattr(pipe, "vocoder", None)
+        sample_rate = getattr(getattr(sample_rate, "config", None),
+                              "output_sampling_rate", None)
+
+    out_name = f"{req.job_id}.mp4"
+    report(90.0, "POSTPROCESSING")
+    _mux_video(
+        frames_out, os.path.join(out_dir, out_name), fps, report,
+        audio=audio, sample_rate=sample_rate,
+    )
+    return out_name
+
+
 def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
                cancel, steps: int):
     """Genera video real: frames decodificados del VAE + MP4 con imageio."""
     import imageio
     import numpy as np
+
+    family = _video_family(getattr(spec, "repo", "") or "")
+    if family in ("ltx2", "minimax"):
+        return _run_high_quality_video(
+            pipe, req, spec, out_dir, report, cancel, steps, family
+        )
 
     frames = _video_frames(req.num_frames)
     fps = max(1, int(req.fps or 16))
@@ -625,6 +850,7 @@ def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
         report(min(step_index + 1, steps) / steps * 88.0, "GENERATING")
         return {}
 
+
     width, height = _video_dims(req, spec)
     logger.info(
         "[Factory] video %sx%s con %s frames (pedido %sx%s, max_side %s)",
@@ -638,8 +864,9 @@ def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
         height=height,
         num_frames=frames,
         num_inference_steps=steps,
-        callback_on_step_end=on_step_end,
     )
+    if _accepts_step_callback(pipe):
+        kwargs["callback_on_step_end"] = on_step_end
     if spec.guidance_scale:
         kwargs["guidance_scale"] = spec.guidance_scale
     negative = (req.negative_prompt or "").strip()

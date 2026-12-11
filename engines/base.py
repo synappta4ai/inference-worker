@@ -108,6 +108,14 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         mode="image", pipeline="sdxl", dtype="float16",
         steps=30, guidance_scale=7.5, max_side=1024, vram_gb=12, family="sdxl",
     ),
+    "SDXL-1.0": ModelSpec(
+        key="SDXL-1.0",
+        label="Stable Diffusion XL 1.0 (imagen real, alta calidad)",
+        engine="diffusers", repo="stabilityai/stable-diffusion-xl-base-1.0",
+        mode="image", pipeline="sdxl",
+        steps=30, guidance_scale=7.5, max_side=1024, vram_gb=8, family="sd",
+        notes="Necesita VRAM alta, pero excelente calidad",
+    ),
     "FLUX.1-schnell": ModelSpec(
         key="FLUX.1-schnell",
         label="FLUX.1 schnell (imagen rápida, 4 pasos)",
@@ -166,25 +174,43 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         mode="video", pipeline="cogvideo", dtype="bfloat16",
         steps=6, guidance_scale=6.0, max_side=720, vram_gb=16, family="cogvideo",
     ),
+    "Wan2.2-TI2V-5B": ModelSpec(
+        key="Wan2.2-TI2V-5B",
+        label="Wan 2.2 TI2V-5B (Video, 5B params)",
+        engine="diffusers", repo="Wan2GP/Wan2.2-TI2V-5B",
+        mode="video", pipeline="t2v", dtype="fp8",
+        steps=16, guidance_scale=6.0, max_side=720, vram_gb=6, family="wan2",
+        notes="Modelo optimizado para VRAM baja (6-8 GB) con offloading",
+    ),
+    "HunyuanVideo-1.5": ModelSpec(
+        key="HunyuanVideo-1.5",
+        label="Hunyuan Video 1.5 (Video, 8.3B params)",
+        engine="diffusers", repo="Tencent-Hunyuan/HunyuanVideo-1.5",
+        mode="video", pipeline="t2v", dtype="bfloat16",
+        steps=50, guidance_scale=6.0, max_side=720, vram_gb=14, family="hunyuan",
+        notes="Alta calidad, requiere offloading para VRAM baja",
+    ),
 
     # ==================================================================
     # FAMILIAS V1 CON CÓDIGO PROPIETARIO → bridge (activar montando app/models)
     # ==================================================================
+    # LTX-2.5 y MiniMax-H3 ya NO van acá: son diffusers nativo (LTX2Pipeline y
+    # ModularPipeline) desde diffusers 0.40.
     "LTX-Video-2.5": ModelSpec(
         key="LTX-Video-2.5",
-        label="LTX-2.5 22B (video+audio nativo, vía bridge V1)",
-        engine="v1_bridge", repo="DeepBeepMeep/LTX-2",
-        mode="video", pipeline="ltx25", dtype="bfloat16",
-        steps=30, vram_gb=48, family="ltx2.5",
-        notes="requiere mmgp==3.7.12 y volumen /models",
+        label="LTX-2.5 22B (video + audio en un solo paso)",
+        engine="diffusers", repo="Lightricks/LTX-2.5-Diffusers",
+        mode="video", pipeline="ltx2", dtype="bfloat16",
+        steps=30, guidance_scale=3.0, max_side=768, vram_gb=48, family="ltx2.5",
+        notes="video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y offload",
     ),
     "MiniMax-H3-High": ModelSpec(
         key="MiniMax-H3-High",
-        label="MiniMax H3 (video con audio, vía bridge V1)",
-        engine="v1_bridge", repo="MiniMax/H3",
+        label="MiniMax H3 33B (video con audio)",
+        engine="diffusers", repo="MiniMaxAI/MiniMax-H3",
         mode="video", pipeline="minimax_h3", dtype="bfloat16",
-        steps=30, vram_gb=48, family="minimax",
-        notes="SLA_LICENSE — código no redistribuible",
+        steps=30, guidance_scale=1.0, max_side=768, vram_gb=48, family="minimax",
+        notes="t2va: video + audio en un denoising; ModularPipeline, ~124 GB en disco",
     ),
     "Kandinsky5": ModelSpec(
         key="Kandinsky5",

@@ -13,7 +13,7 @@
 #     divergen en cualquier campo (agregar un modelo = tocar ambos).
 models:
   # ==================================================================
-  # IMAGEN — factoría genérica diffusers (pesos públicos de HF)
+  # IMAGEN — factoría genérica diffusers
   # ==================================================================
   SD-1.5:
     key: "SD-1.5"
@@ -22,12 +22,12 @@ models:
     repo: "stable-diffusion-v1-5/stable-diffusion-v1-5"
     mode: image
     pipeline: sd15
-    dtype: null
+    dtype: float16
     steps: 20
     guidance_scale: 7.5
     max_side: 512
     vram_gb: 4
-    family: sd
+    family: "sd"
     notes: "3060, 4060, 5050 e Intel Arc: 512 px en fp16; en iGPU Ryzen corre en CPU fp32"
   SD-Turbo:
     key: "SD-Turbo"
@@ -41,7 +41,7 @@ models:
     guidance_scale: 0.0
     max_side: 512
     vram_gb: 4
-    family: sd
+    family: "sd"
     notes: "CPU/iGPU (Ryzen, Intel UHD): 512 px en 4 pasos, fp32 automático"
   SDXL-Turbo:
     key: "SDXL-Turbo"
@@ -54,9 +54,22 @@ models:
     steps: 2
     guidance_scale: 0.0
     max_side: 512
-    vram_gb: 4
-    family: sd
-    notes: "CPU/iGPU (Ryzen, Intel UHD): 512 px en 2 pasos, fp32 automático"
+    vram_gb: 8
+    family: "sdxl"
+    notes: "8 GB en adelante: 512 px en 2 pasos"
+  SDXL-Base:
+    key: "SDXL-Base"
+    label: "SDXL Base 1.0 (imagen HQ)"
+    engine: diffusers
+    repo: "stabilityai/stable-diffusion-xl-base-1.0"
+    mode: image
+    pipeline: sdxl
+    dtype: float16
+    steps: 30
+    guidance_scale: 7.5
+    max_side: 1024
+    vram_gb: 12
+    family: "sdxl"
   SDXL-1.0:
     key: "SDXL-1.0"
     label: "Stable Diffusion XL 1.0 (imagen real, alta calidad)"
@@ -64,16 +77,110 @@ models:
     repo: "stabilityai/stable-diffusion-xl-base-1.0"
     mode: image
     pipeline: sdxl
-    dtype: null
+    dtype: float16
     steps: 30
     guidance_scale: 7.5
     max_side: 1024
     vram_gb: 8
-    family: sd
+    family: "sd"
     notes: "Necesita VRAM alta, pero excelente calidad"
+  FLUX.1-schnell:
+    key: "FLUX.1-schnell"
+    label: "FLUX.1 schnell (imagen rápida, 4 pasos)"
+    engine: diffusers
+    repo: "black-forest-labs/FLUX.1-schnell"
+    mode: image
+    pipeline: flux
+    dtype: bfloat16
+    steps: 4
+    guidance_scale: 0.0
+    max_side: 1024
+    vram_gb: 16
+    family: "flux"
+    notes: "12 GB; en 8 GB solo con NF4/offload"
+  FLUX.1-dev:
+    key: "FLUX.1-dev"
+    label: "FLUX.1 dev (imagen HQ)"
+    engine: diffusers
+    repo: "black-forest-labs/FLUX.1-dev"
+    mode: image
+    pipeline: flux
+    dtype: bfloat16
+    steps: 28
+    guidance_scale: 3.5
+    max_side: 1024
+    vram_gb: 24
+    family: "flux"
   # ==================================================================
-  # VIDEO — Modelos de generación de video (nuevos modelos para 6-8 GB VRAM)
+  # VIDEO — diffusers nativo (video y video+audio)
   # ==================================================================
+  LTX-Video:
+    key: "LTX-Video"
+    label: "LTX-Video 0.9 (video rápido 2B)"
+    engine: diffusers
+    repo: "Lightricks/LTX-Video"
+    mode: video
+    pipeline: ltx
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 3.0
+    max_side: 704
+    vram_gb: 12
+    family: "ltx"
+  Wan2.1-T2V-1.3B:
+    key: "Wan2.1-T2V-1.3B"
+    label: "Wan 2.1 T2V 1.3B (video ligero)"
+    engine: diffusers
+    repo: "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+    mode: video
+    pipeline: wan
+    dtype: float16
+    steps: 30
+    guidance_scale: 5.0
+    max_side: 480
+    vram_gb: 6
+    family: "wan"
+    notes: "8 GB: TE 4-bit + VAE fp32 (pico medido 7,69 GB)"
+  Wan2.1-T2V-14B:
+    key: "Wan2.1-T2V-14B"
+    label: "Wan 2.1 Video (14B High Quality)"
+    engine: diffusers
+    repo: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+    mode: video
+    pipeline: wan
+    dtype: bfloat16
+    steps: 40
+    guidance_scale: 5.0
+    max_side: 720
+    vram_gb: 40
+    family: "wan"
+    notes: "multi-GPU u offload agresivo"
+  HunyuanVideo:
+    key: "HunyuanVideo"
+    label: "HunyuanVideo (video HQ)"
+    engine: diffusers
+    repo: "tencent/HunyuanVideo"
+    mode: video
+    pipeline: hunyuan
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 6.0
+    max_side: 720
+    vram_gb: 45
+    family: "hunyuan"
+  CogVideoX-5B:
+    key: "CogVideoX-5B"
+    label: "CogVideoX 5B (video)"
+    engine: diffusers
+    repo: "THUDM/CogVideoX-5b"
+    mode: video
+    pipeline: cogvideo
+    dtype: bfloat16
+    steps: 6
+    guidance_scale: 6.0
+    max_side: 720
+    vram_gb: 16
+    family: "cogvideo"
   Wan2.2-TI2V-5B:
     key: "Wan2.2-TI2V-5B"
     label: "Wan 2.2 TI2V-5B (Video, 5B params)"
@@ -86,22 +193,8 @@ models:
     guidance_scale: 6.0
     max_side: 720
     vram_gb: 6
-    family: wan2
+    family: "wan2"
     notes: "Modelo optimizado para VRAM baja (6-8 GB) con offloading"
-  LongCat-Video:
-    key: "LongCat-Video"
-    label: "LongCat Video (Video, 13.6B params)"
-    engine: diffusers
-    repo: "meituan-longcat/LongCat-Video"
-    mode: video
-    pipeline: t2v
-    dtype: bf16
-    steps: 16
-    guidance_scale: 6.0
-    max_side: 720
-    vram_gb: 8
-    family: longcat
-    notes: "Excelente para videos largos (minutos) con eficiencia"
   HunyuanVideo-1.5:
     key: "HunyuanVideo-1.5"
     label: "Hunyuan Video 1.5 (Video, 8.3B params)"
@@ -109,10 +202,119 @@ models:
     repo: "Tencent-Hunyuan/HunyuanVideo-1.5"
     mode: video
     pipeline: t2v
-    dtype: bf16
+    dtype: bfloat16
     steps: 50
     guidance_scale: 6.0
     max_side: 720
     vram_gb: 14
-    family: hunyuan
+    family: "hunyuan"
     notes: "Alta calidad, requiere offloading para VRAM baja"
+  LTX-Video-2.5:
+    key: "LTX-Video-2.5"
+    label: "LTX-2.5 22B (video + audio en un solo paso)"
+    engine: diffusers
+    repo: "Lightricks/LTX-2.5-Diffusers"
+    mode: video
+    pipeline: ltx2
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 3.0
+    max_side: 768
+    vram_gb: 48
+    family: "ltx2.5"
+    notes: "video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y offload"
+  MiniMax-H3-High:
+    key: "MiniMax-H3-High"
+    label: "MiniMax H3 33B (video con audio)"
+    engine: diffusers
+    repo: "MiniMaxAI/MiniMax-H3"
+    mode: video
+    pipeline: minimax_h3
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 1.0
+    max_side: 768
+    vram_gb: 48
+    family: "minimax"
+    notes: "t2va: video + audio en un denoising; ModularPipeline, ~124 GB en disco"
+  # ==================================================================
+  # FAMILIAS V1 CON CÓDIGO PROPIETARIO → bridge (activar montando app/models)
+  # ==================================================================
+  Kandinsky5:
+    key: "Kandinsky5"
+    label: "Kandinsky 5 (vía bridge V1)"
+    engine: v1_bridge
+    repo: "ai-forever/Kandinsky5.0"
+    mode: video
+    pipeline: kandinsky5
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 40
+    family: "kandinsky"
+  Krea2:
+    key: "Krea2"
+    label: "Krea 2 (vía bridge V1)"
+    engine: v1_bridge
+    repo: "krea/krea-2"
+    mode: image
+    pipeline: krea2
+    dtype: bfloat16
+    steps: 28
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 32
+    family: "krea"
+  LongCat-Video:
+    key: "LongCat-Video"
+    label: "LongCat Video (vía bridge V1)"
+    engine: v1_bridge
+    repo: "meituan-longcat/LongCat-Video"
+    mode: video
+    pipeline: longcat
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 40
+    family: "longcat"
+  Ideogram4:
+    key: "Ideogram4"
+    label: "Ideogram 4 (vía bridge V1)"
+    engine: v1_bridge
+    repo: "ideogram-ai/ideogram-v4"
+    mode: image
+    pipeline: ideogram4
+    dtype: bfloat16
+    steps: 28
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 32
+    family: "ideogram"
+  Z-Image:
+    key: "Z-Image"
+    label: "Z-Image (vía bridge V1)"
+    engine: v1_bridge
+    repo: "tongyi/Z-Image"
+    mode: image
+    pipeline: z_image
+    dtype: bfloat16
+    steps: 20
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 16
+    family: "z_image"
+  YuE2-Music:
+    key: "YuE2-Music"
+    label: "YuE2 (música completa con voz, vía bridge V1)"
+    engine: v1_bridge
+    repo: "microsoft/YuE2"
+    mode: audio
+    pipeline: yue2
+    dtype: float16
+    steps: 20
+    guidance_scale: 7.5
+    max_side: 512
+    vram_gb: 24
+    family: "music"

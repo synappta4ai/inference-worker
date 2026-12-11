@@ -988,3 +988,191 @@ class TestDevicePlacement:
             )
 
         assert "kwargs" not in entorno
+
+
+class TestHighQualityVideo:
+    """LTX-2.5 y MiniMax-H3: familias nativas de diffusers >= 0.40.
+
+    Son las dos únicas que devuelven video y audio juntos. La pila fijada por
+    el instalador (diffusers 0.36) no trae esas clases, así que se prueba el
+    dispatch, el mensaje cuando falta la clase y la llamada de cada contrato.
+    """
+
+    def test_familia_ltx2_gana_a_ltx(self):
+        familia = diffusion_factory._video_family
+
+        assert familia("Lightricks/LTX-2.5-Diffusers") == "ltx2"
+        assert familia("Lightricks/LTX-2") == "ltx2"
+        assert familia("MiniMaxAI/MiniMax-H3") == "minimax"
+        assert familia("Lightricks/LTX-Video") == "ltx"
+        assert familia("Wan-AI/Wan2.1-T2V-1.3B-Diffusers") == "wan"
+
+    def test_sin_ltx2pipeline_dice_que_instalar(self, monkeypatch):
+        _entorno_diffusers(monkeypatch)  # diffusers falso sin LTX2Pipeline
+
+        with pytest.raises(RuntimeError, match="diffusers>=0.40"):
+            diffusion_factory._load_video_pipeline(
+                "Lightricks/LTX-2.5-Diffusers", False, "bfloat16"
+            )
+
+    def test_sin_modular_pipeline_dice_que_instalar(self, monkeypatch):
+        _entorno_diffusers(monkeypatch)
+
+        with pytest.raises(RuntimeError, match="diffusers>=0.40"):
+            diffusion_factory._load_video_pipeline(
+                "MiniMaxAI/MiniMax-H3", False, "bfloat16"
+            )
+
+    @staticmethod
+    def _con_hq(monkeypatch):
+        """Entorno falso + las clases nuevas de diffusers 0.40."""
+        estado = _entorno_diffusers(monkeypatch)
+        modulo = sys.modules["diffusers"]
+
+        class ModularPipeline:
+            @classmethod
+            def from_pretrained(cls, repo, **kwargs):
+                estado["repo"] = repo
+                estado["modular_kwargs"] = kwargs
+                estado["pipe"] = estado["modular"]
+                return estado["modular"]
+
+        class ComponentsManager:
+            def enable_auto_cpu_offload(self, device=None):
+                estado["offload_device"] = device
+
+        modulo.LTX2Pipeline = type("LTX2Pipeline", (object,), {})
+        modulo.ModularPipeline = ModularPipeline
+        modulo.ComponentsManager = ComponentsManager
+        modulo.LTX2Pipeline.from_pretrained = classmethod(
+            lambda cls, repo, **kw: (
+                estado.update({"repo": repo, "kwargs": kw}) or estado["pipe"]
+            )
+        )
+        return estado
+
+    def test_ltx2_carga_con_offload_de_modelos(self, monkeypatch):
+        estado = self._con_hq(monkeypatch)
+
+        class _Pipe:
+            offloaded = False
+
+            def enable_model_cpu_offload(self):
+                self.offloaded = True
+
+            def enable_tiling(self):
+                pass
+
+            def enable_vae_tiling(self):
+                pass
+
+        estado["pipe"] = _Pipe()
+        pipe = diffusion_factory._load_video_pipeline(
+            "Lightricks/LTX-2.5-Diffusers", True, "bfloat16"
+        )
+
+        assert estado["repo"] == "Lightricks/LTX-2.5-Diffusers"
+        assert estado["kwargs"]["torch_dtype"] is torch.bfloat16
+        assert pipe.offloaded is True
+
+    def test_minimax_carga_modular_con_workflow_t2va(self, monkeypatch):
+        estado = self._con_hq(monkeypatch)
+
+        class _Modular:
+            def load_components(self, **kwargs):
+                self.loaded = kwargs
+
+        estado["modular"] = _Modular()
+
+        pipe = diffusion_factory._load_video_pipeline(
+            "MiniMaxAI/MiniMax-H3", True, "bfloat16"
+        )
+
+        assert estado["modular_kwargs"]["workflow"] == "t2va"
+        # El manager es lo que impide que los dos transformers de 61,7 GB
+        # queden residentes en la GPU.
+        assert estado["offload_device"] == "cuda:0"
+        assert pipe.loaded["dtype"] is torch.bfloat16
+
+    @staticmethod
+    def _req(**cambios):
+        base = dict(
+            job_id="hq", prompt="un zorro en la nieve", negative_prompt="",
+            num_frames=8, fps=24, seed=0, width=768, height=512,
+        )
+        base.update(cambios)
+        return types.SimpleNamespace(**base)
+
+    def test_ltx2_pasa_frame_rate_y_mezcla_el_audio(self, tmp_path, monkeypatch):
+        llamadas = {}
+
+        def _encode(frames, fps, output_path, audio, audio_sample_rate):
+            llamadas.update(
+                fps=fps, path=output_path, audio=audio,
+                sample_rate=audio_sample_rate,
+            )
+
+        monkeypatch.setattr(
+            "diffusers.utils.encode_video", _encode, raising=False
+        )
+
+        class _Pipe:
+            vocoder = types.SimpleNamespace(
+                config=types.SimpleNamespace(output_sampling_rate=24000)
+            )
+
+            def __call__(self, **kwargs):
+                self.kwargs = kwargs
+                frames = np.zeros((4, 8, 8, 3), dtype=np.uint8)
+                return frames, np.zeros((1, 2, 100), dtype=np.float32)
+
+        pipe = _Pipe()
+        spec = types.SimpleNamespace(
+            guidance_scale=3.0, max_side=768,
+            repo="Lightricks/LTX-2.5-Diffusers", key="LTX-Video-2.5",
+        )
+
+        nombre = diffusion_factory._run_video(
+            pipe, self._req(), spec, str(tmp_path), lambda *a, **k: None,
+            cancel=types.SimpleNamespace(is_set=lambda: False), steps=30,
+        )
+
+        assert pipe.kwargs["frame_rate"] == 24.0
+        assert pipe.kwargs["return_dict"] is False
+        assert pipe.kwargs["num_inference_steps"] == 30
+        assert llamadas["sample_rate"] == 24000
+        assert llamadas["audio"] is not None
+        assert nombre == "hq.mp4"
+
+    def test_minimax_usa_el_dict_de_salida(self, tmp_path):
+        class _Pipe:
+            def __call__(self, **kwargs):
+                self.kwargs = kwargs
+                return {
+                    "videos": np.zeros((4, 8, 8, 3), dtype=np.uint8),
+                    "audio": None,
+                    "sampling_rate": 44100,
+                }
+
+        pipe = _Pipe()
+        spec = types.SimpleNamespace(
+            guidance_scale=1.0, max_side=768,
+            repo="MiniMaxAI/MiniMax-H3", key="MiniMax-H3-High",
+        )
+
+        diffusion_factory._run_video(
+            pipe, self._req(fps=24), spec, str(tmp_path), lambda *a, **k: None,
+            cancel=types.SimpleNamespace(is_set=lambda: False), steps=30,
+        )
+
+        assert pipe.kwargs["output"] == ["videos", "audio", "sampling_rate"]
+        assert pipe.kwargs["prompt"] == "un zorro en la nieve"
+        assert (tmp_path / "hq.mp4").is_file()
+
+    def test_catalogo_declara_las_dos_familias(self):
+        ltx = MODEL_CATALOG["LTX-Video-2.5"]
+        minimax = MODEL_CATALOG["MiniMax-H3-High"]
+
+        assert (ltx.engine, ltx.pipeline) == ("diffusers", "ltx2")
+        assert (minimax.engine, minimax.pipeline) == ("diffusers", "minimax_h3")
+        assert "LTX-2.5" in ltx.repo and "MiniMax-H3" in minimax.repo

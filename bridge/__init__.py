@@ -77,4 +77,6 @@ Piezas:
 # que marcaba «falló» mientras el worker esperaba legítimamente un job largo.
 # 0.2.28: el pedido de actualización trae el sha256 del payload y el agente se
 # lo pasa al updater, que verifica lo bajado antes de detener el worker.
+# 0.2.29: LTX-2.5 y MiniMax-H3 entran al catálogo con pipeline nativo
+# (LTX2Pipeline / ModularPipeline) y devuelven video con su audio.
 BRIDGE_VERSION = "0.2.28"
