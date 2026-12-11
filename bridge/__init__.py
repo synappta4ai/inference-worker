@@ -79,4 +79,4 @@ Piezas:
 # lo pasa al updater, que verifica lo bajado antes de detener el worker.
 # 0.2.29: LTX-2.5 y MiniMax-H3 entran al catálogo con pipeline nativo
 # (LTX2Pipeline / ModularPipeline) y devuelven video con su audio.
-BRIDGE_VERSION = "0.2.28"
+BRIDGE_VERSION = "0.2.29"
