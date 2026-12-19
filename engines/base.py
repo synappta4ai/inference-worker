@@ -210,7 +210,10 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         engine="diffusers", repo="MiniMaxAI/MiniMax-H3",
         mode="video", pipeline="minimax_h3", dtype="bfloat16",
         steps=30, guidance_scale=1.0, max_side=768, vram_gb=48, family="minimax",
-        notes="t2va: video + audio en un denoising; ModularPipeline, ~124 GB en disco",
+        notes=("Calidad máxima (BF16 sin cuantizar): video + audio en un "
+               "denoising. En VRAM baja corre por bloques desde RAM/disco: "
+               "lento pero es la opción de mayor calidad. Pide ~124 GB libres "
+               "y 64 GB de RAM (32 GB es el mínimo absoluto).").strip(),
     ),
     "Kandinsky5": ModelSpec(
         key="Kandinsky5",

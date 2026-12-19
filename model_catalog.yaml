@@ -236,7 +236,7 @@ models:
     max_side: 768
     vram_gb: 48
     family: "minimax"
-    notes: "t2va: video + audio en un denoising; ModularPipeline, ~124 GB en disco"
+    notes: "Calidad máxima (BF16 sin cuantizar): video + audio en un denoising. En VRAM baja corre por bloques desde RAM/disco: lento pero es la opción de mayor calidad. Pide ~124 GB libres y 64 GB de RAM (32 GB es el mínimo absoluto)."
   # ==================================================================
   # FAMILIAS V1 CON CÓDIGO PROPIETARIO → bridge (activar montando app/models)
   # ==================================================================
