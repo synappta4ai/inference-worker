@@ -82,4 +82,6 @@ Piezas:
 # 0.2.30: fuera los modelos basura (placeholders v1_bridge con repos que no
 # existen y SDXL-Base duplicado); entran Wan2.2-TI2V-5B GGUF y Wan2.1 14B 4-bit.
 # 0.2.31: el video respeta el tamaño pedido (antes 480p se generaba a 704p).
-BRIDGE_VERSION = "0.2.31"
+# 0.2.32: el instalador de Windows lleva la versión en el nombre
+# (SynaptaWorker-Setup-0.2.32.exe).
+BRIDGE_VERSION = "0.2.32"
