@@ -81,4 +81,5 @@ Piezas:
 # (LTX2Pipeline / ModularPipeline) y devuelven video con su audio.
 # 0.2.30: fuera los modelos basura (placeholders v1_bridge con repos que no
 # existen y SDXL-Base duplicado); entran Wan2.2-TI2V-5B GGUF y Wan2.1 14B 4-bit.
-BRIDGE_VERSION = "0.2.30"
+# 0.2.31: el video respeta el tamaño pedido (antes 480p se generaba a 704p).
+BRIDGE_VERSION = "0.2.31"
