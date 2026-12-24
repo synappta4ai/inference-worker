@@ -79,4 +79,6 @@ Piezas:
 # lo pasa al updater, que verifica lo bajado antes de detener el worker.
 # 0.2.29: LTX-2.5 y MiniMax-H3 entran al catálogo con pipeline nativo
 # (LTX2Pipeline / ModularPipeline) y devuelven video con su audio.
-BRIDGE_VERSION = "0.2.29"
+# 0.2.30: fuera los modelos basura (placeholders v1_bridge con repos que no
+# existen y SDXL-Base duplicado); entran Wan2.2-TI2V-5B GGUF y Wan2.1 14B 4-bit.
+BRIDGE_VERSION = "0.2.30"
