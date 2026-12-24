@@ -759,14 +759,25 @@ class TestVideoDims:
 
         assert diffusion_factory._video_dims(req, spec) == (704, 704)
 
-    def test_ltx_9_16_queda_en_multiplos_de_32(self):
-        # 704 es el max_side de LTX: el largo se redondea al múltiplo de 32.
+    def test_pedido_chico_no_se_agranda(self):
+        # 480p 9:16 con max_side 704/720 se queda en 480x832: agrandarlo a
+        # 704x1216 multiplicaba por 2,2 los píxeles y el tiempo por paso.
         req = types.SimpleNamespace(width=480, height=832)
-        spec = types.SimpleNamespace(max_side=704)
+        for max_side in (704, 720):
+            spec = types.SimpleNamespace(max_side=max_side)
+
+            ancho, alto = diffusion_factory._video_dims(req, spec)
+
+            assert (ancho, alto) == (480, 832)
+        assert ancho % 32 == 0 and alto % 32 == 0
+
+    def test_pedido_grande_se_achica_al_max_side(self):
+        req = types.SimpleNamespace(width=1280, height=720)
+        spec = types.SimpleNamespace(max_side=720)
 
         ancho, alto = diffusion_factory._video_dims(req, spec)
 
-        assert (ancho, alto) == (704, 1216)
+        assert (ancho, alto) == (1248, 704)
         assert ancho % 32 == 0 and alto % 32 == 0
 
     def test_run_video_le_pasa_las_dims_al_pipeline(self, tmp_path):

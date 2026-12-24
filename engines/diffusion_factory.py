@@ -854,22 +854,22 @@ def _video_frames(value) -> int:
 
 
 def _video_dims(req, spec: ModelSpec) -> tuple[int, int]:
-    """Dimensiones del video a partir del ratio pedido (width/height del job).
+    """Dimensiones del video a partir del tamaño pedido (width/height del job).
 
-    El lado corto cae en el `max_side` del modelo y el largo se deriva del
-    aspecto pedido, ambos en múltiplos de 32. Sin esto el pipeline usa su
-    default (832x480 en Wan) y un pedido 9:16 salía horizontal. Con max_side
-    480: 9:16 -> 480x832, 16:9 -> 832x480, 1:1 -> 480x480, 4:3 -> 640x480.
+    Se usa el tamaño pedido (redondeado a múltiplos de 32) y sólo se achica si
+    se pasa del `max_side` del modelo. Nunca se agranda: pedir 480p generaba
+    704x1216 con max_side 720 (2,2x más píxeles y ~10 min por paso). Sin
+    width/height se usa un cuadrado del `max_side`.
     """
-    short = _round_to_step(float(getattr(spec, "max_side", 0) or 512))
+    max_side = _round_to_step(float(getattr(spec, "max_side", 0) or 512))
     target_w = int(getattr(req, "width", 0) or 0)
     target_h = int(getattr(req, "height", 0) or 0)
     if target_w <= 0 or target_h <= 0:
-        # Sin ratio explícito: cuadrado del lado que el modelo banca.
-        return short, short
-    if target_w <= target_h:
-        return short, _round_to_step(short * target_h / target_w)
-    return _round_to_step(short * target_w / target_h), short
+        return max_side, max_side
+    scale = min(1.0, max_side / float(min(target_w, target_h)))
+    width = max(32, _round_to_step(target_w * scale))
+    height = max(32, _round_to_step(target_h * scale))
+    return width, height
 
 
 def _accepts_step_callback(pipe) -> bool:
