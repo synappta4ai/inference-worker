@@ -57,19 +57,6 @@ models:
     vram_gb: 8
     family: "sdxl"
     notes: "8 GB en adelante: 512 px en 2 pasos"
-  SDXL-Base:
-    key: "SDXL-Base"
-    label: "SDXL Base 1.0 (imagen HQ)"
-    engine: diffusers
-    repo: "stabilityai/stable-diffusion-xl-base-1.0"
-    mode: image
-    pipeline: sdxl
-    dtype: float16
-    steps: 30
-    guidance_scale: 7.5
-    max_side: 1024
-    vram_gb: 12
-    family: "sdxl"
   SDXL-1.0:
     key: "SDXL-1.0"
     label: "Stable Diffusion XL 1.0 (imagen real, alta calidad)"
@@ -155,6 +142,24 @@ models:
     vram_gb: 40
     family: "wan"
     notes: "multi-GPU u offload agresivo"
+  Wan2.1-T2V-14B-4bit:
+    key: "Wan2.1-T2V-14B-4bit"
+    label: "Wan 2.1 Video 14B (4-bit, bajo RAM)"
+    engine: diffusers
+    repo: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+    mode: video
+    pipeline: wan
+    dtype: bfloat16
+    steps: 20
+    guidance_scale: 5.0
+    max_side: 320
+    vram_gb: 8
+    family: "wan"
+    notes: "Mismos pesos que Wan2.1-T2V-14B (74,9 GB de disco) pero los dos transformers y el text encoder en 4-bit nf4 con doble cuantización: ~15 GB de RAM y ~22 GB de pico al cargar (en vez de ~58). Medido en una RTX 5070 Laptop de 8 GB: carga ~2,5 min y a 320 px ~3 min por paso (4 pasos ~11 min). A 480 px pagina mucho más. Sólo GPU CUDA"
+    quantize_4bit:
+      - "transformer"
+      - "transformer_2"
+      - "text_encoder"
   HunyuanVideo:
     key: "HunyuanVideo"
     label: "HunyuanVideo (video HQ)"
@@ -172,7 +177,7 @@ models:
     key: "CogVideoX-5B"
     label: "CogVideoX 5B (video)"
     engine: diffusers
-    repo: "THUDM/CogVideoX-5b"
+    repo: "zai-org/CogVideoX-5b"
     mode: video
     pipeline: cogvideo
     dtype: bfloat16
@@ -181,20 +186,40 @@ models:
     max_side: 720
     vram_gb: 16
     family: "cogvideo"
+    notes: "Repo canónico (antes THUDM/CogVideoX-5b, mismo commit): ~20 GB"
   Wan2.2-TI2V-5B:
     key: "Wan2.2-TI2V-5B"
     label: "Wan 2.2 TI2V-5B (Video, 5B params)"
     engine: diffusers
-    repo: "Wan2GP/Wan2.2-TI2V-5B"
+    repo: "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     mode: video
     pipeline: t2v
-    dtype: fp8
+    dtype: bfloat16
     steps: 16
     guidance_scale: 6.0
     max_side: 720
     vram_gb: 6
     family: "wan2"
-    notes: "Modelo optimizado para VRAM baja (6-8 GB) con offloading"
+    notes: "Wan 2.2 TI2V 5B en diffusers (WanPipeline con transformer_2): ~32 GB de disco; en 8 GB de VRAM con offload secuencial y text encoder 4-bit"
+  Wan2.2-TI2V-5B-GGUF:
+    key: "Wan2.2-TI2V-5B-GGUF"
+    label: "Wan 2.2 TI2V-5B GGUF Q4_K_M (video, bajo VRAM)"
+    engine: diffusers
+    repo: "unsloth/Wan2.2-TI2V-5B-GGUF"
+    mode: video
+    pipeline: t2v
+    dtype: bfloat16
+    steps: 16
+    guidance_scale: 6.0
+    max_side: 720
+    vram_gb: 6
+    family: "wan2"
+    notes: "Transformer GGUF Q4_K_M (3,2 GB) + componentes de Wan-AI/Wan2.2-TI2V-5B-Diffusers (~13 GB): pensado para 8 GB de VRAM con offload secuencial y text encoder 4-bit. El original es QuantStack/Wan2.2-TI2V-5B-GGUF; unsloth es un espejo con el mismo archivo (mismo SHA256), por eso hay una sola entrada"
+    allow_patterns:
+      - "Wan2.2-TI2V-5B-Q4_K_M.gguf"
+    base_repo: "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+    base_ignore_patterns:
+      - "transformer/diffusion_pytorch_model*.safetensors"
   HunyuanVideo-1.5:
     key: "HunyuanVideo-1.5"
     label: "Hunyuan Video 1.5 (Video, 8.3B params)"
@@ -222,7 +247,8 @@ models:
     max_side: 768
     vram_gb: 48
     family: "ltx2.5"
-    notes: "video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y offload"
+    notes: "video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y offload. Repo con acceso restringido: aceptá la licencia en Hugging Face e iniciá sesión con un token (HF_TOKEN). Pide ~76 GB libres."
+    ignore_patterns: ["transformer_full/*", "transformer/*-of-00008.safetensors", "connectors/diffusion_pytorch_model.safetensors", "latent_upsampler/*", "temporal_latent_upsampler/*", "ltx-2.5-22b-distilled-lora-450-bf16.safetensors"]
   MiniMax-H3-High:
     key: "MiniMax-H3-High"
     label: "MiniMax H3 33B (video con audio)"
@@ -236,85 +262,5 @@ models:
     max_side: 768
     vram_gb: 48
     family: "minimax"
-    notes: "Calidad máxima (BF16 sin cuantizar): video + audio en un denoising. En VRAM baja corre por bloques desde RAM/disco: lento pero es la opción de mayor calidad. Pide ~124 GB libres y 64 GB de RAM (32 GB es el mínimo absoluto)."
-  # ==================================================================
-  # FAMILIAS V1 CON CÓDIGO PROPIETARIO → bridge (activar montando app/models)
-  # ==================================================================
-  Kandinsky5:
-    key: "Kandinsky5"
-    label: "Kandinsky 5 (vía bridge V1)"
-    engine: v1_bridge
-    repo: "ai-forever/Kandinsky5.0"
-    mode: video
-    pipeline: kandinsky5
-    dtype: bfloat16
-    steps: 30
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 40
-    family: "kandinsky"
-  Krea2:
-    key: "Krea2"
-    label: "Krea 2 (vía bridge V1)"
-    engine: v1_bridge
-    repo: "krea/krea-2"
-    mode: image
-    pipeline: krea2
-    dtype: bfloat16
-    steps: 28
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 32
-    family: "krea"
-  LongCat-Video:
-    key: "LongCat-Video"
-    label: "LongCat Video (vía bridge V1)"
-    engine: v1_bridge
-    repo: "meituan-longcat/LongCat-Video"
-    mode: video
-    pipeline: longcat
-    dtype: bfloat16
-    steps: 30
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 40
-    family: "longcat"
-  Ideogram4:
-    key: "Ideogram4"
-    label: "Ideogram 4 (vía bridge V1)"
-    engine: v1_bridge
-    repo: "ideogram-ai/ideogram-v4"
-    mode: image
-    pipeline: ideogram4
-    dtype: bfloat16
-    steps: 28
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 32
-    family: "ideogram"
-  Z-Image:
-    key: "Z-Image"
-    label: "Z-Image (vía bridge V1)"
-    engine: v1_bridge
-    repo: "tongyi/Z-Image"
-    mode: image
-    pipeline: z_image
-    dtype: bfloat16
-    steps: 20
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 16
-    family: "z_image"
-  YuE2-Music:
-    key: "YuE2-Music"
-    label: "YuE2 (música completa con voz, vía bridge V1)"
-    engine: v1_bridge
-    repo: "microsoft/YuE2"
-    mode: audio
-    pipeline: yue2
-    dtype: float16
-    steps: 20
-    guidance_scale: 7.5
-    max_side: 512
-    vram_gb: 24
-    family: "music"
+    notes: "Calidad máxima (BF16 sin cuantizar): video + audio en un denoising. En VRAM baja corre por bloques desde RAM/disco: lento pero es la opción de mayor calidad. Pide ~135 GB libres y 64 GB de RAM (32 GB es el mínimo absoluto)."
+    ignore_patterns: ["FL2VA/*", "Ref2VA/*", "transformer_ref/*", "assets/*", "docs/*", "scripts/*"]

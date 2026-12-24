@@ -28,6 +28,8 @@ un modelo "indisponible"; un peso a medio bajar (`.incomplete`) sí.
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
 import json
 import logging
 import os
@@ -130,7 +132,7 @@ def predownload_all(ops: "ModelOps") -> list[str]:
             continue
         if not spec.repo or spec.engine == "v1_bridge":
             continue
-        if inspect_repo(spec.repo).complete:
+        if spec_complete(spec):
             continue
         try:
             ops.start_download(key)
@@ -218,6 +220,160 @@ def repo_cache_dir(repo: str | None) -> str | None:
     return os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
 
 
+# Manifiesto propio de ficheros requeridos (nombre → bytes).
+#
+# huggingface_hub 0.x (el que fija requirements.txt) NO escribe `trees/*.json`
+# en la caché, así que sin manifiesto no hay forma local de saber si a un repo
+# le falta un shard: la heurística vieja daba "descargado" con que existiera
+# algún .safetensors, y una descarga cortada por disco lleno quedaba "Listo".
+_MANIFEST_NAME = ".synapta-manifest.json"
+# Margen de disco que se deja libre al pre-chequear una descarga.
+_DISK_MARGIN_BYTES = 1024 ** 3
+
+
+def _pattern_tag(ignore: tuple[str, ...] = (),
+                 allow: tuple[str, ...] = ()) -> str:
+    """Sufijo del manifiesto para variantes del mismo repo.
+
+    Dos modelos pueden compartir un repo con recortes distintos (el Wan GGUF
+    usa el repo base sin su transformer; el Wan completo lo usa entero). Un
+    único manifiesto por repo haría que uno viera completo al otro. Sin
+    patrones se conserva el nombre viejo (cachés ya existentes).
+    """
+    if not ignore and not allow:
+        return ""
+    crudo = "|".join(ignore) + "||" + "|".join(allow)
+    return hashlib.sha1(crudo.encode("utf-8")).hexdigest()[:8]
+
+
+def _manifest_path(cache_dir: str, ignore: tuple[str, ...] = (),
+                  allow: tuple[str, ...] = ()) -> str:
+    tag = _pattern_tag(ignore, allow)
+    name = f".synapta-manifest-{tag}.json" if tag else _MANIFEST_NAME
+    return os.path.join(cache_dir, name)
+
+
+def _read_manifest(cache_dir: str, ignore: tuple[str, ...] = (),
+                   allow: tuple[str, ...] = ()) -> dict | None:
+    """Manifiesto `{nombre: bytes}` del repo, o None si no existe."""
+    paths = [_manifest_path(cache_dir, ignore, allow)]
+    if _pattern_tag(ignore, allow):
+        # Caché descargada antes de separar manifiestos por patrón.
+        paths.append(_manifest_path(cache_dir))
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        files = data.get("files") if isinstance(data, dict) else None
+        if isinstance(files, dict):
+            return files
+    return None
+
+
+def _write_manifest(cache_dir: str | None, files: dict[str, int],
+                    ignore: tuple[str, ...] = (),
+                    allow: tuple[str, ...] = ()) -> None:
+    """Guarda el manifiesto de forma atómica (best-effort)."""
+    if not cache_dir or not files:
+        return
+    target = _manifest_path(cache_dir, ignore, allow)
+    tmp = target + ".tmp"
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"files": files}, fh)
+        os.replace(tmp, target)
+    except OSError as exc:  # noqa: BLE001 — sin manifiesto se usa la heurística
+        logger.debug("[model_ops] no pude escribir el manifiesto de %s: %s",
+                     cache_dir, exc)
+
+
+def ignore_patterns_for(repo: str | None) -> tuple[str, ...]:
+    """Patrones que el motor de ese repo no necesita (ModelSpec)."""
+    if not repo:
+        return ()
+    for spec in MODEL_CATALOG.values():
+        if spec.repo == repo:
+            return tuple(spec.ignore_patterns or ())
+    return ()
+
+
+def _matches_any(name: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatch(name, pat) for pat in patterns)
+
+
+def remote_required_files(repo: str | None,
+                          ignore: tuple[str, ...] | None = None,
+                          allow: tuple[str, ...] = ()) -> dict[str, int]:
+    """Ficheros que el motor necesita, con su tamaño, según Hugging Face.
+
+    Excluye documentación y los patrones `ignore_patterns` del catálogo (o los
+    explícitos, p. ej. el repo base de un GGUF). `allow`, si viene, deja sólo
+    los ficheros que cumplen algún patrón. Es la lista que se guarda como
+    manifiesto al empezar la descarga: con ella se detecta si falta un shard y
+    se calcula el espacio real en disco. Si no hay red (o el repo es privado),
+    devuelve {} y el llamador sigue como antes.
+    """
+    if not repo:
+        return {}
+    ignore = ignore_patterns_for(repo) if ignore is None else tuple(ignore)
+    allow = tuple(allow)
+    try:
+        from huggingface_hub import HfApi
+
+        info = HfApi().model_info(repo, files_metadata=True)
+    except Exception as exc:  # noqa: BLE001 — sin red/privado: lista desconocida
+        logger.debug("[model_ops] ficheros remotos de %s no disponibles: %s",
+                     repo, exc)
+        return {}
+    files: dict[str, int] = {}
+    for sib in getattr(info, "siblings", None) or []:
+        name = str(getattr(sib, "rfilename", "") or "")
+        if not name or _is_doc(name) or _matches_any(name, ignore):
+            continue
+        if allow and not _matches_any(name, allow):
+            continue
+        try:
+            files[name] = int(getattr(sib, "size", 0) or 0)
+        except (TypeError, ValueError):
+            files[name] = 0
+    return files
+
+
+def _snapshot_present_files(repo: str | None,
+                            ignore: tuple[str, ...] | None = None,
+                            allow: tuple[str, ...] = ()) -> dict[str, int]:
+    """Ficheros reales del snapshot en disco (sin docs ni ramas ignoradas)."""
+    d = repo_cache_dir(repo)
+    if d is None:
+        return {}
+    ignore = ignore_patterns_for(repo) if ignore is None else tuple(ignore)
+    allow = tuple(allow)
+    files: dict[str, int] = {}
+    snap_dir = os.path.join(d, "snapshots")
+    if not os.path.isdir(snap_dir):
+        return {}
+    for rev in os.listdir(snap_dir):
+        rev_dir = os.path.join(snap_dir, rev)
+        if not os.path.isdir(rev_dir):
+            continue
+        for root, _dirs, names in os.walk(rev_dir):
+            for f in names:
+                path = os.path.join(root, f)
+                rel = os.path.relpath(path, rev_dir).replace(os.sep, "/")
+                if _is_doc(rel) or _matches_any(rel, ignore):
+                    continue
+                if allow and not _matches_any(rel, allow):
+                    continue
+                try:
+                    files[rel] = os.path.getsize(path)
+                except OSError:
+                    continue
+    return files
+
+
 def weights_size_bytes(repo: str | None) -> int:
     """Bytes de los pesos del repo EN DISCO (cada archivo real una sola vez).
 
@@ -253,20 +409,74 @@ def _read_tree(d: str) -> dict | None:
     return None
 
 
-def inspect_repo(repo: str | None) -> RepoStats:
+def _index_shards_present(snap_dir: str, present: dict[str, int]) -> bool:
+    """false si un `*.index.json` apunta a shards que no están en disco.
+
+    Sin manifiesto ni árbol (caché vieja o compartida con otra variante del
+    repo), este chequeo detecta una descarga incompleta: el index del
+    transformer sigue en disco aunque sus shards se hayan ignorado.
+    """
+    indexes = [name for name in present if name.endswith(".index.json")]
+    if not indexes:
+        return True
+    for rev in os.listdir(snap_dir):
+        rev_dir = os.path.join(snap_dir, rev)
+        if not os.path.isdir(rev_dir):
+            continue
+        for name in indexes:
+            try:
+                with open(os.path.join(rev_dir, name), encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            weight_map = data.get("weight_map") if isinstance(data, dict) else None
+            if not isinstance(weight_map, dict):
+                continue
+            # El weight_map usa rutas relativas al directorio del index
+            # (`diffusion_pytorch_model-00001...`, no `transformer/...`).
+            folder = os.path.dirname(name)
+            for shard in weight_map.values():
+                if not isinstance(shard, str) or _is_doc(shard):
+                    continue
+                rel = f"{folder}/{shard}" if folder else shard
+                if rel not in present:
+                    return False
+    return True
+
+
+def inspect_repo(repo: str | None,
+                 ignore: tuple[str, ...] | None = None,
+                 allow: tuple[str, ...] = ()) -> RepoStats:
     """Lee la caché local del repo: tamaño, progreso y completitud."""
     d = repo_cache_dir(repo)
     stats = RepoStats()
     if d is None or not os.path.isdir(d):
         return stats
+    ignore = ignore_patterns_for(repo) if ignore is None else tuple(ignore)
+    allow = tuple(allow)
 
-    tree = _read_tree(d)
-    required: dict[str, dict] = {}
+    tree = _read_manifest(d, ignore, allow) or _read_tree(d)
+    required: dict[str, tuple[int, str]] = {}
     if tree:
-        required = {
-            name: meta for name, meta in tree.items()
-            if isinstance(meta, dict) and not _is_doc(name)
-        }
+        for name, meta in tree.items():
+            if _is_doc(name) or _matches_any(name, ignore):
+                continue
+            if allow and not _matches_any(name, allow):
+                continue
+            if isinstance(meta, dict):
+                try:
+                    size = int(meta.get("size") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                blob = str(meta.get("blob_id") or "")
+            else:
+                # Manifiesto propio: el valor es el tamaño en bytes.
+                try:
+                    size = int(meta or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                blob = ""
+            required[name] = (size, blob)
 
     # Snapshot: rutas relativas presentes (unión de todas las revisiones).
     present: dict[str, int] = {}
@@ -305,18 +515,22 @@ def inspect_repo(repo: str | None) -> RepoStats:
             stats.partial = True
 
     if required:
-        stats.total = sum(int(m.get("size") or 0) for m in required.values())
+        stats.total = sum(size for size, _blob in required.values())
         missing = False
-        for name, meta in required.items():
+        for name, (_size, blob) in required.items():
             if name in present:
                 stats.committed += present[name]
                 continue
             # ¿Está bajándose todavía (blob a medio terminar)?
-            blob = str(meta.get("blob_id") or "")
-            if blob in partial:
+            if blob and blob in partial:
                 stats.partial_bytes += partial[blob]
             else:
                 missing = True
+        if not any(blob for _size, blob in required.values()):
+            # Manifiesto sin blob_id: el .incomplete vivo no se puede mapear a
+            # un fichero; se cuentan sus bytes sin pasarse de lo que falta.
+            pending = max(0, stats.total - stats.committed)
+            stats.partial_bytes = min(stats.partial_disk_bytes, pending)
         stats.downloaded = stats.committed + stats.partial_bytes
         stats.complete = stats.has_files and not missing and not stats.partial
     else:
@@ -336,6 +550,7 @@ def inspect_repo(repo: str | None) -> RepoStats:
         stats.complete = (
             stats.has_files
             and not stats.partial
+            and _index_shards_present(snap_dir, present)
             and any(
                 os.path.splitext(name)[1].lower() in
                 {".safetensors", ".bin", ".pt", ".ckpt", ".gguf", ".onnx", ".npz"}
@@ -343,6 +558,94 @@ def inspect_repo(repo: str | None) -> RepoStats:
             )
         )
     return stats
+
+
+def spec_repos(spec: ModelSpec) -> list[tuple[str, tuple[str, ...],
+                                                 tuple[str, ...]]]:
+    """Repos que un modelo necesita: (repo, ignore, allow), base primero."""
+    repos: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    if spec.base_repo:
+        repos.append((spec.base_repo, tuple(spec.base_ignore_patterns or ()),
+                      ()))
+    if spec.repo:
+        repos.append((spec.repo, tuple(spec.ignore_patterns or ()),
+                      tuple(spec.allow_patterns or ())))
+    return repos
+
+
+def inspect_spec(spec: ModelSpec) -> RepoStats:
+    """Suma el estado de todos los repos del modelo (GGUF + base)."""
+    total = RepoStats()
+    repos = spec_repos(spec)
+    if not repos:
+        return total
+    total.complete = True
+    for repo, ignore, allow in repos:
+        stats = inspect_repo(repo, ignore, allow)
+        total.on_disk += stats.on_disk
+        total.committed += stats.committed
+        total.partial_bytes += stats.partial_bytes
+        total.partial_disk_bytes += stats.partial_disk_bytes
+        total.downloaded += stats.downloaded
+        total.total += stats.total
+        total.has_files = total.has_files or stats.has_files
+        total.partial = total.partial or stats.partial
+        total.complete = total.complete and stats.complete
+    return total
+
+
+def spec_complete(spec: ModelSpec) -> bool:
+    """true si TODOS los repos del modelo están completos."""
+    return inspect_spec(spec).complete
+
+
+def weights_spec_bytes(spec: ModelSpec) -> int:
+    """Bytes de pesos en disco de todos los repos del modelo."""
+    return sum(weights_size_bytes(repo) for repo, _i, _a in spec_repos(spec))
+
+
+def require_spec_weights(spec: ModelSpec) -> None:
+    """Como `require_weights`, pero exige también los repos base del GGUF."""
+    if provider_shared() or spec_complete(spec):
+        return
+    raise RuntimeError(
+        f"el modelo '{spec.key}' no está descargado. Descargalo primero "
+        "desde el panel Tu GPU (/gpu → Modelos del worker → Descargar) y "
+        "reintentá la generación."
+    )
+
+
+def local_repo_file(repo: str | None, filename: str) -> str:
+    """Ruta local de un fichero del repo (caché HF), o "" si no está."""
+    d = repo_cache_dir(repo)
+    if d is None:
+        return ""
+    snap_dir = os.path.join(d, "snapshots")
+    if not os.path.isdir(snap_dir):
+        return ""
+    for rev in os.listdir(snap_dir):
+        path = os.path.join(snap_dir, rev, filename)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def gguf_transformer_path(spec: ModelSpec) -> str:
+    """Fichero .gguf del modelo (primer `allow_patterns`), o error claro."""
+    name = next((p for p in (spec.allow_patterns or ())
+                 if str(p).lower().endswith(".gguf")), "")
+    if not name:
+        raise RuntimeError(
+            f"el modelo '{spec.key}' no declara un fichero .gguf en "
+            "allow_patterns"
+        )
+    path = local_repo_file(spec.repo, name)
+    if not path:
+        raise RuntimeError(
+            f"no encontré {name} en la caché de '{spec.repo}'. Descargalo "
+            "desde el panel Tu GPU (/gpu → Modelos del worker → Descargar)."
+        )
+    return path
 
 
 def _dir_size(path: str) -> int:
@@ -370,30 +673,17 @@ def _dir_size(path: str) -> int:
     return total
 
 
-def remote_total_bytes(repo: str | None) -> int:
+def remote_total_bytes(repo: str | None,
+                       ignore: tuple[str, ...] | None = None,
+                       allow: tuple[str, ...] = ()) -> int:
     """Bytes totales que pesa el repo según Hugging Face (0 si no se sabe).
 
-    El árbol local (`trees/*.json`) no existe hasta que la descarga avanza,
-    así que sin este dato el panel mostraba "0 %" mientras los GB subían.
-    Es una consulta de metadatos, sin bajar pesos.
+    Cuenta sólo lo que el motor necesita (sin docs ni ramas ignoradas: para
+    MiniMax-H3 son ~125 GiB, no los 464 GB del repo entero).
     """
-    if not repo:
-        return 0
-    try:
-        from huggingface_hub import HfApi
-
-        info = HfApi().model_info(repo, files_metadata=True)
-    except Exception as exc:  # noqa: BLE001 — sin red/privado: total desconocido
-        logger.debug("[model_ops] total remoto de %s no disponible: %s", repo, exc)
-        return 0
-    siblings = getattr(info, "siblings", None) or []
-    total = 0
-    for sib in siblings:
-        try:
-            total += int(getattr(sib, "size", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-    return total
+    if ignore is None and not allow:
+        return sum(remote_required_files(repo).values())
+    return sum(remote_required_files(repo, ignore, allow).values())
 
 
 # Contador de abortos de transferencias: `cancel()` corta las transferencias
@@ -461,6 +751,56 @@ def purge_partial_downloads(repo: str | None) -> int:
         logger.info("[model_ops] %s: %d bytes de descargas sin terminar "
                     "descartados", repo, freed)
     return freed
+
+
+def _download_error_text(repo: str | None, exc: BaseException) -> str:
+    """Mensaje accionable para los fallos habituales de descarga.
+
+    La UI muestra `download_error` tal cual: un GatedRepoError en inglés con
+    la Request ID no le dice al usuario qué hacer. Los repos restringidos
+    (p.ej. Lightricks/LTX-2.5-Diffusers) se explican con la licencia y el
+    token; el disco lleno y el 401/403 también.
+    """
+    tipo = type(exc).__name__
+    low = f"{tipo}: {exc}".lower()
+    if (tipo == "GatedRepoError" or "gated repo" in low
+            or "must have access" in low or "is restricted" in low):
+        token_path = ""
+        try:
+            from huggingface_hub.constants import HF_TOKEN_PATH
+
+            token_path = HF_TOKEN_PATH
+        except Exception:  # noqa: BLE001 — sólo es un detalle del mensaje
+            pass
+        where = f" o el archivo {token_path}" if token_path else ""
+        return (
+            f"acceso restringido: el repo {repo} es de Hugging Face gated. "
+            f"Aceptá la licencia en https://huggingface.co/{repo} e iniciá "
+            f"sesión con un token (variable HF_TOKEN{where}). Después "
+            "reintentá la descarga."
+        )
+    if tipo == "RepositoryNotFoundError" or "repository not found" in low:
+        return (
+            f"el repo {repo} no existe o no es público en Hugging Face: "
+            "revisá el nombre del repo o iniciá sesión con un token (HF_TOKEN) "
+            "si es privado."
+        )
+    if "os error 112" in low or "no space left" in low or "not enough space" in low:
+        return (
+            f"espacio insuficiente en disco al descargar {repo}: liberá "
+            "espacio y reintentá."
+        )
+    if tipo == "HfHubHTTPError" and "401" in low:
+        return (
+            "Hugging Face rechazó las credenciales (token inválido o "
+            "vencido): renová el token en HF_TOKEN y reintentá."
+        )
+    if tipo == "HfHubHTTPError" and "403" in low:
+        return (
+            f"Hugging Face denegó el acceso a {repo} (403): revisá que tu "
+            "cuenta tenga permiso y reintentá."
+        )
+    return f"{tipo}: {exc}"
 
 
 def _bars_disabled() -> bool:
@@ -534,7 +874,7 @@ class ModelOps:
     def snapshot(self, key: str) -> ModelState:
         """Estado actual de una clave (lectura barata de disco + memoria)."""
         spec = self.spec(key)
-        stats = inspect_repo(spec.repo)
+        stats = inspect_spec(spec)
 
         with self._lock:
             op = self._op(key)
@@ -579,9 +919,57 @@ class ModelOps:
     def disk_total(self) -> int:
         """Bytes de pesos en disco de todo el catálogo (GetModelState)."""
         total = 0
+        seen: set[str] = set()
         for key in self.keys():
-            total += inspect_repo(self.spec(key).repo).on_disk
+            for repo, _ignore, _allow in spec_repos(self.spec(key)):
+                d = repo_cache_dir(repo)
+                if not d or d in seen:
+                    continue  # repos compartidos (GGUF + base): contar una vez
+                seen.add(d)
+                total += inspect_repo(repo).on_disk
         return total
+
+    def refresh_missing_manifests(self) -> None:
+        """Completa el manifiesto de cachés viejas sin descargar nada.
+
+        huggingface_hub 0.x no escribe `trees/*.json`; sin manifiesto una caché
+        a medias (p.ej. una descarga cortada por disco lleno) se veía como
+        "Listo". Se consulta en segundo plano la lista remota de cada repo con
+        caché local y se guarda el manifiesto; sin red no cambia nada.
+        """
+        for key in self.keys():
+            try:
+                spec = self.spec(key)
+            except KeyError:
+                continue
+            if not spec.repo or spec.engine == "v1_bridge":
+                continue
+            for repo, ignore, allow in spec_repos(spec):
+                d = repo_cache_dir(repo)
+                if (not d or not os.path.isdir(d)
+                        or os.path.exists(_manifest_path(d, ignore, allow))):
+                    continue
+                threading.Thread(
+                    target=self._write_remote_manifest,
+                    args=(repo, d, ignore, allow),
+                    name=f"manifest-{key}",
+                    daemon=True,
+                ).start()
+
+    @staticmethod
+    def _write_remote_manifest(repo: str, cache_dir: str,
+                               ignore: tuple[str, ...] = (),
+                               allow: tuple[str, ...] = ()) -> None:
+        try:
+            if ignore or allow:
+                required = remote_required_files(repo, ignore, allow)
+            else:
+                required = remote_required_files(repo)
+            if required and os.path.isdir(cache_dir):
+                _write_manifest(cache_dir, required, ignore, allow)
+        except Exception as exc:  # noqa: BLE001 — best-effort
+            logger.debug("[model_ops] manifiesto de %s no disponible: %s",
+                         repo, exc)
 
     # ── descarga ───────────────────────────────────────────────────────
     def start_download(self, key: str) -> ModelState:
@@ -603,7 +991,8 @@ class ModelOps:
                 )
             # Arrancar limpio: los restos de un intento muerto no se reanudan y
             # sólo inflarían el tamaño/porcentaje que reporta el panel.
-            purge_partial_downloads(spec.repo)
+            for repo, _ignore, _allow in spec_repos(spec):
+                purge_partial_downloads(repo)
             op.state = DOWNLOADING
             op.error = ""
             op.cancel = threading.Event()
@@ -653,38 +1042,87 @@ class ModelOps:
             with self._lock:
                 op.state, op.error = state, error
 
-        # El total sale del árbol local (huggingface lo escribe al arrancar
-        # la descarga); si todavía no existe, total=0 y el progreso sólo se
-        # conoce al terminar.
+        # El total sale del árbol local (o del manifiesto); si todavía no
+        # existe, total=0 y el progreso sólo se conoce al terminar.
         with self._lock:
-            op.total_bytes = inspect_repo(spec.repo).total
+            op.total_bytes = inspect_spec(spec).total
             epoch = _abort_epoch
 
-        # Total real del repo (metadatos, sin bajar pesos): es lo que hace que
-        # el porcentaje y los bytes mostrados hablen del mismo total.
-        remote_total = remote_total_bytes(spec.repo)
+        # Un modelo puede necesitar varios repos (GGUF + componentes base):
+        # cada uno con sus patrones y su manifiesto.
+        plans: list[tuple[str, str | None, tuple[str, ...],
+                          tuple[str, ...], dict[str, int]]] = []
+        remote_total = 0
+        for repo, ignore, allow in spec_repos(spec):
+            cache_dir = repo_cache_dir(repo)
+            if ignore or allow:
+                required = remote_required_files(repo, ignore, allow)
+            else:
+                required = remote_required_files(repo)
+            plans.append((repo, cache_dir, ignore, allow, required))
+            remote_total += sum(required.values())
+        any_required = any(plan[4] for plan in plans)
+        if not any_required:
+            remote_total = remote_total_bytes(spec.repo)
         if remote_total:
             with self._lock:
                 op.total_bytes = max(op.total_bytes, remote_total)
 
-        try:
-            snapshot_download(
-                spec.repo,
-                tqdm_class=progress_tqdm(op.cancel),
-                max_workers=_DOWNLOAD_WORKERS,
-            )
-        except DownloadCancelled:
-            self._stopped(key, spec, op, epoch, cancelled=True)
-            return
-        except BaseException as exc:  # noqa: BLE001 — ver _stopped()
-            self._stopped(key, spec, op, epoch, exc=exc)
-            return
+        # Pre-chequeo de disco: se falla claro antes de seguir bajando y no se
+        # llena el disco a mitad de una descarga de cientos de GB.
+        if any_required:
+            committed = inspect_spec(spec).committed
+            missing = max(0, remote_total - committed)
+            try:
+                free = shutil.disk_usage(HF_HUB_CACHE).free
+            except OSError:
+                free = None
+            if free is not None and missing and free < missing + _DISK_MARGIN_BYTES:
+                msg = (
+                    f"espacio insuficiente en disco para '{spec.label}': faltan "
+                    f"~{missing / 1024**3:.1f} GB y hay {free / 1024**3:.1f} GB "
+                    "libres. Liberá espacio o elegí un modelo más chico."
+                )
+                logger.warning("[model_ops] %s", msg)
+                finish(FAILED, msg)
+                return
+
+        for repo, cache_dir, ignore, allow, required in plans:
+            if op.cancel.is_set():
+                self._stopped(key, spec, op, epoch, cancelled=True)
+                return
+            if required:
+                _write_manifest(cache_dir, required, ignore, allow)
+            kwargs: dict[str, object] = {}
+            if ignore:
+                kwargs["ignore_patterns"] = list(ignore)
+            if allow:
+                kwargs["allow_patterns"] = list(allow)
+            try:
+                snapshot_download(
+                    repo,
+                    tqdm_class=progress_tqdm(op.cancel),
+                    max_workers=_DOWNLOAD_WORKERS,
+                    **kwargs,
+                )
+            except DownloadCancelled:
+                self._stopped(key, spec, op, epoch, cancelled=True)
+                return
+            except BaseException as exc:  # noqa: BLE001 — ver _stopped()
+                self._stopped(key, spec, op, epoch, exc=exc)
+                return
 
         finish(IDLE)
         # Un intento muerto pudo dejar `.incomplete` atrás: si el modelo quedó
         # descargado, esos restos no tienen por qué ocupar disco ni contarse.
-        purge_partial_downloads(spec.repo)
-        stats = inspect_repo(spec.repo)
+        for repo, cache_dir, ignore, allow, required in plans:
+            purge_partial_downloads(repo)
+            if not required:
+                # Sin lista remota (p.ej. caché nueva sin red): el manifiesto
+                # sale de lo que quedó en disco, para validarlo al arrancar.
+                _write_manifest(cache_dir, _snapshot_present_files(repo, ignore, allow),
+                                ignore, allow)
+        stats = inspect_spec(spec)
         logger.info("[model_ops] %s descargado (%d bytes)", key, stats.on_disk)
 
     def _stopped(self, key: str, spec: ModelSpec, op: _Op, epoch: int,
@@ -705,9 +1143,13 @@ class ModelOps:
             interrupted = not cancelled and _abort_epoch != epoch
             op.state = IDLE if (cancelled or interrupted) else FAILED
             op.error = "" if (cancelled or interrupted) else (
-                f"{type(exc).__name__}: {exc}")
+                _download_error_text(spec.repo, exc) if exc is not None
+                else "descarga interrumpida"
+            )
 
-        freed = purge_partial_downloads(spec.repo)
+        freed = 0
+        for repo, _ignore, _allow in spec_repos(spec):
+            freed += purge_partial_downloads(repo)
         if cancelled:
             logger.info("[model_ops] descarga cancelada: %s (%d bytes a medio "
                         "bajar descartados)", key, freed)
@@ -733,6 +1175,19 @@ class ModelOps:
         deleted: list[str] = []
         failed: dict[str, str] = {}
         freed = 0
+        seen: set[str] = set()
+
+        def spec_disk(spec: ModelSpec) -> int:
+            """Bytes del modelo, sin contar dos veces un repo compartido."""
+            total = 0
+            for repo, _ignore, _allow in spec_repos(spec):
+                d = repo_cache_dir(repo)
+                if not d or d in seen:
+                    continue
+                seen.add(d)
+                total += inspect_repo(repo).on_disk
+            return total
+
         for key in self.keys():
             try:
                 spec = self.spec(key)
@@ -740,7 +1195,7 @@ class ModelOps:
                 continue
             if not spec.repo:
                 continue  # mock: no ocupa disco, nada que borrar
-            on_disk = inspect_repo(spec.repo).on_disk
+            on_disk = spec_disk(spec)
             try:
                 self.delete(key)
             except ValueError as exc:
@@ -766,10 +1221,17 @@ class ModelOps:
                     "cancelá la descarga antes de borrar el modelo"
                 )
 
-        path = repo_cache_dir(spec.repo)
-        freed = inspect_repo(spec.repo).on_disk
-        if path and os.path.isdir(path):
-            shutil.rmtree(path, ignore_errors=True)
+        # Un modelo GGUF también usa su repo base (componentes diffusers):
+        # borrar el modelo libera TODO lo que ocupa. Si otro modelo del
+        # catálogo comparte el repo base, quedará como "sin descargar".
+        freed = 0
+        for repo, _ignore, _allow in spec_repos(spec):
+            path = repo_cache_dir(repo)
+            if not path:
+                continue
+            freed += inspect_repo(repo).on_disk
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
         with self._lock:
             op.state, op.error = IDLE, ""
             op.total_bytes = 0

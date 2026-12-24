@@ -289,6 +289,9 @@ async def serve() -> None:
     port = int(os.environ.get("GRPC_PORT", "50051"))
 
     servicer = InferenceServicer()
+    # Cachés viejas sin manifiesto (hub 0.x no escribe trees/): se valida su
+    # completitud contra la lista remota en segundo plano, sin bajar pesos.
+    servicer.ops.refresh_missing_manifests()
     # Proveedor compartido en la nube (BM_PROVIDER_MODE=shared): pre-descarga
     # todo el catálogo al arrancar para servir sin esperas. En modo personal
     # (default) no se baja nada solo: cada peso sale del botón Descargar.

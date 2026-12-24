@@ -80,6 +80,194 @@ PAYLOAD_URL = os.environ.get(
     "SYNAPTA_PAYLOAD_URL",
     "https://front-dev.synappta.cloud/assets/worker/synapta-worker.zip")
 
+# Nombre del archivo donde se recuerda desde qué front se descargó/instaló el
+# worker (para que las actualizaciones sigan yendo al mismo front).
+ORIGIN_FILE = "install-origin.json"
+
+
+def _read_zone_host_url(path: str) -> str:
+    """URL de origen que Windows guarda al bajar un archivo (HostUrl=...).
+
+    El navegador deja un flujo alterno `Zone.Identifier` en el .exe descargado;
+    ahí está la URL desde la que se bajó. Sin marca (copia por USB, etc.)
+    devuelve "".
+    """
+    try:
+        with open(f"{path}:Zone.Identifier", encoding="utf-8",
+                  errors="replace") as fh:
+            raw = fh.read()
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip().lower() == "hosturl":
+            return value.strip()
+    return ""
+
+
+def _origin_of(url: str) -> str:
+    """Esquema + host (+ puerto) de una URL, o "" si no es http(s)."""
+    from urllib.parse import urlparse
+
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    netloc = parsed.hostname
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    return f"{parsed.scheme}://{netloc}"
+
+
+def detect_download_origin(exe_path: Optional[str] = None) -> str:
+    """Origen del front desde el que se descargó este instalador.
+
+    Sólo aplica al .exe congelado de Windows (el que baja el cliente): lee el
+    `HostUrl` que deja el navegador. Si el archivo no tiene marca, o no es el
+    .exe congelado, devuelve "" y se usa el back por defecto (editable).
+    """
+    if os.name != "nt":
+        return ""
+    path = exe_path or (sys.executable if getattr(sys, "frozen", False) else "")
+    if not path:
+        return ""
+    return _origin_of(_read_zone_host_url(path))
+
+
+def front_config(origin: str, timeout: float = 5.0) -> dict:
+    """Config que publica el front en `assets/worker/back.json`.
+
+    Trae `back_url` (este despliegue) y, si se buildió con HF_TOKEN, el
+    `hf_token` para descargar repos con licencia. Sin red o sin archivo
+    devuelve {}. Nunca lanza.
+    """
+    origin = (origin or "").rstrip("/")
+    if not origin:
+        return {}
+    url = f"{origin}/assets/worker/back.json"
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=_tls_context()) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001 — front sin back.json o sin red
+        logger.debug("no pude leer la config de %s: %s", url, exc)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def detect_back_from_origin(origin: Optional[str] = None,
+                            timeout: float = 5.0) -> str:
+    """Back que publica ese front en `assets/worker/back.json`.
+
+    El build del front escribe su API_URL convertida a URL del back; así el
+    worker descargado desde cualquier ambiente (dev, ivan, prod) queda
+    apuntando a su back sin recompilar un instalador por ambiente. El valor
+    detectado sólo PRE-CARGA el campo editable de la GUI.
+    """
+    origin = origin if origin is not None else detect_download_origin()
+    data = front_config(origin, timeout)
+    back = data.get("back_url") if isinstance(data, dict) else ""
+    if not isinstance(back, str):
+        return ""
+    back = normalize_back_url(back)
+    if not back.startswith(("http://", "https://")):
+        return ""
+    return back
+
+
+def hf_token_path() -> Path:
+    """Archivo donde huggingface_hub lee el token (HF_TOKEN_PATH o perfil)."""
+    explicit = os.environ.get("HF_TOKEN_PATH", "").strip()
+    if explicit:
+        return Path(explicit)
+    return Path.home() / ".cache" / "huggingface" / "token"
+
+
+def write_hf_token(token: str, path: Optional[Path] = None) -> bool:
+    """Deja el token de Hugging Face donde huggingface_hub lo lee.
+
+    No pisa un token existente: si la máquina ya tiene uno, se respeta. Ese
+    archivo es de usuario, así que sirve a cualquier ambiente (dev, ivan,
+    prod) y el worker lo lee en cada descarga. Nunca se loguea el valor.
+    """
+    token = (token or "").strip()
+    if len(token) < 20 or any(ch.isspace() for ch in token):
+        return False
+    target = path or hf_token_path()
+    try:
+        if target.is_file() and target.read_text(encoding="utf-8").strip():
+            logger.info("token de Hugging Face ya presente en %s", target)
+            return False
+    except OSError:
+        pass
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(token + "\n", encoding="utf-8")
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        logger.warning("no pude guardar el token de Hugging Face: %s", exc)
+        return False
+    logger.info("token de Hugging Face configurado para descargas con licencia ✓")
+    return True
+
+
+def ensure_worker_token(origin: Optional[str] = None,
+                        workdir: Optional[Path] = None,
+                        timeout: float = 5.0) -> bool:
+    """Guarda el token que publica el front de origen (o el del entorno).
+
+    Se llama al instalar y al actualizar. Orden: config del front de donde
+    se bajó el worker, después SYNAPTA_HF_TOKEN/HF_TOKEN del proceso. Si ya
+    hay un token guardado, no se toca.
+    """
+    origin = (origin or detect_download_origin()
+              or _read_install_origin(workdir))
+    data = front_config(origin, timeout) if origin else {}
+    token = data.get("hf_token") if isinstance(data, dict) else ""
+    if not isinstance(token, str) or not token.strip():
+        token = (os.environ.get("SYNAPTA_HF_TOKEN")
+                 or os.environ.get("HF_TOKEN") or "")
+    return write_hf_token(token)
+
+
+def remember_install_origin(origin: str,
+                            workdir: Optional[Path] = None) -> None:
+    """Guarda el origen del front para que el updater use el mismo zip."""
+    origin = _origin_of(origin)
+    if not origin:
+        return
+    try:
+        wd = (workdir or default_dir())
+        wd.mkdir(parents=True, exist_ok=True)
+        (wd / ORIGIN_FILE).write_text(
+            json.dumps({"origin": origin}), encoding="utf-8")
+    except OSError as exc:  # noqa: BLE001 — sólo afecta al auto-update
+        logger.debug("no pude guardar el origen de instalación: %s", exc)
+
+
+def _read_install_origin(workdir: Optional[Path] = None) -> str:
+    try:
+        path = (workdir or default_dir()) / ORIGIN_FILE
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    origin = str(data.get("origin") or "") if isinstance(data, dict) else ""
+    return _origin_of(origin)
+
+
+def payload_url_default(workdir: Optional[Path] = None) -> str:
+    """Zip publicado en el front de origen (si se conoce) o el de PAYLOAD_URL."""
+    origin = detect_download_origin() or _read_install_origin(workdir)
+    if origin:
+        return f"{origin}/assets/worker/synapta-worker.zip"
+    return PAYLOAD_URL
+
 # Archivos que todo payload válido trae: si el zip descargado no los tiene,
 # no es el worker (proxy cautivo, html de error, …) y se rechaza.
 PAYLOAD_REQUIRED = ("run.py", "pair.py", "requirements.txt")
@@ -696,7 +884,7 @@ def _extract_with_fallback(zip_path: Path, target: Path,
                 and "antivirus" not in str(exc).lower()
                 and "permiso" not in str(exc).lower()):
             raise
-        url = (payload_url or PAYLOAD_URL).strip()
+        url = (payload_url or payload_url_default(workdir)).strip()
         logger.warning("embebido bloqueado: pruebo descargar desde %s", url)
     dest = (workdir or target.parent) / "_payload-download.zip"
     download_payload(url, dest)
@@ -716,6 +904,12 @@ def install(workdir: Optional[Path] = None,
     workdir = (workdir or default_dir()).expanduser().resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     logger.info("instalando en %s", workdir)
+    # Recordar el front desde el que se bajó este instalador: el updater baja
+    # el zip de ahí y no siempre de front-dev. De ese front sale también el
+    # token de Hugging Face (si el despliegue se buildió con HF_TOKEN).
+    origin = detect_download_origin()
+    remember_install_origin(origin, workdir)
+    ensure_worker_token(origin=origin, workdir=workdir)
 
     # Un worker viejo corriendo desde esta carpeta bloquea sus DLLs y la
     # reinstalación muere con Permission denied: detenerlo primero libera
@@ -1503,9 +1697,10 @@ def update(workdir: Optional[Path] = None, url: Optional[str] = None) -> dict:
     if not (worker_dir(workdir) / "run.py").exists():
         raise RuntimeError("el worker no está instalado todavía: usá «Instalar» primero")
 
+    ensure_worker_token(workdir=workdir)
     tmp = workdir / "update-payload.zip"
     logger.info("bajando la última versión del worker…")
-    download_payload(url or PAYLOAD_URL, tmp)
+    download_payload(url or payload_url_default(workdir), tmp)
     new_version = version_from_payload(tmp.read_bytes())
     logger.info("payload nuevo: v%s", new_version or "(sin versión)")
 
@@ -1545,7 +1740,7 @@ def apply_update(url: Optional[str] = None, timeout: float = 20.0) -> dict:
     relanza (`scripts/update_worker.py`), así que esta llamada vuelve enseguida.
     """
     return _api_json("POST", "/worker/update", timeout=timeout,
-                     body={"url": url or PAYLOAD_URL})
+                     body={"url": url or payload_url_default()})
 
 
 # ── autostart (carpeta de inicio: sin admin) ──────────────────────

@@ -39,9 +39,12 @@ class TestCatalog:
             if spec.engine != "mock":
                 assert spec.repo, f"{key} sin repo"
 
-    def test_v1_bridge_families_declared(self):
-        bridge = [s for s in MODEL_CATALOG.values() if s.engine == "v1_bridge"]
-        assert len(bridge) >= 6  # ltx25, minimax, kandinsky, krea, longcat, z_image...
+    def test_no_placeholder_bridge_models(self):
+        # Los placeholders `v1_bridge` pedían repos que no existen (Krea 2,
+        # Ideogram 4, Z-Image, YuE2, Kandinsky) y no corren sin montar app/models.
+        assert not [s for s in MODEL_CATALOG.values() if s.engine == "v1_bridge"]
+        for key, spec in MODEL_CATALOG.items():
+            assert spec.repo, f"{key} sin repo"
 
     def test_resolve_known_model(self):
         spec = resolve("SD-1.5", "image")
@@ -527,6 +530,19 @@ class TestGpuLoadPaths:
 
         assert pipe.text_encoder.plano.dtype is torch.float16
         assert pipe.text_encoder.cuantizado.dtype is torch.uint8
+
+    def test_offload_sequentially_hookea_transformer_2(self):
+        """Wan 2.2 TI2V-5B trae dos transformers: los dos entran por turno."""
+        pipe = types.SimpleNamespace(
+            transformer=torch.nn.Module(),
+            transformer_2=torch.nn.Module(),
+            vae=torch.nn.Module(),
+        )
+
+        diffusion_factory._offload_sequentially(pipe)
+
+        assert hasattr(pipe.transformer, "_hf_hook")
+        assert hasattr(pipe.transformer_2, "_hf_hook")
 
     def test_offload_sequentially_sin_text_encoder_no_rompe(self):
         """Algunas familias de video no tienen text encoder (p. ej. I2V puro)."""
@@ -1176,3 +1192,9 @@ class TestHighQualityVideo:
         assert (ltx.engine, ltx.pipeline) == ("diffusers", "ltx2")
         assert (minimax.engine, minimax.pipeline) == ("diffusers", "minimax_h3")
         assert "LTX-2.5" in ltx.repo and "MiniMax-H3" in minimax.repo
+
+    def test_wan22_apunta_al_repo_diffusers(self):
+        wan = MODEL_CATALOG["Wan2.2-TI2V-5B"]
+
+        assert wan.repo == "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+        assert wan.dtype == "bfloat16"

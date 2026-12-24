@@ -31,7 +31,7 @@ import device as device_mod
 logger = logging.getLogger("DiffusionFactory")
 
 # Cache global de pipelines (repo, gpu) — el peso está en GB: nunca recargar.
-_PIPELINES: dict[tuple[str, str, bool], object] = {}
+_PIPELINES: dict[tuple[str, str, str, bool], object] = {}
 _LOCK = threading.Lock()
 
 
@@ -107,15 +107,19 @@ def _load_need_gb(spec: ModelSpec, use_gpu: bool) -> tuple[float, str, float]:
     Devuelve (GB necesarios, de dónde sale el número, GB de pesos en disco).
     """
     try:
-        from model_ops import weights_size_bytes  # tardío: evita ciclo de imports
+        from model_ops import weights_spec_bytes  # tardío: evita ciclo de imports
 
-        weights_gb = weights_size_bytes(spec.repo) / 1024**3
+        weights_gb = weights_spec_bytes(spec) / 1024**3
     except Exception:  # noqa: BLE001 — sin medida real se usa el catálogo
         weights_gb = 0.0
     if weights_gb <= 0:
         # Sin pesos en disco no hay nada que medir: vuelve la estimación
         # declarada (sólo sirve como orden de magnitud).
         return spec.vram_gb * (1.1 if use_gpu else 1.5), "catálogo", 0.0
+    if spec.quantize_4bit:
+        # nf4 gasta ~0,5 byte por parámetro: los transformers (bf16) y el text
+        # encoder (fp32) quedan en ~18 GB de RAM, más el pico de carga.
+        return weights_gb * 0.30 + 2.0, "disco (4-bit)", weights_gb
     if use_gpu:
         # En GPU los pesos terminan en VRAM (y Wan cuantiza su text encoder a
         # 4-bit): en RAM queda el pico de carga, ~60 % del disco (fp32 → fp16).
@@ -260,8 +264,12 @@ def _offload_sequentially(pipe, dtype=None, dev=None) -> None:
 
     dev = dev or _device_for(True)
     # El VAE se llama con `.decode()`, así que su hook va en el módulo entero
-    # (diffusers aplica `apply_forward_hook` ahí).
-    cpu_offload_with_hook(pipe.transformer, dev.torch_device)
+    # (diffusers aplica `apply_forward_hook` ahí). Wan 2.2 TI2V-5B trae dos
+    # transformers (transformer + transformer_2): los dos entran por turno.
+    for name in ("transformer", "transformer_2"):
+        modulo = getattr(pipe, name, None)
+        if modulo is not None:
+            cpu_offload_with_hook(modulo, dev.torch_device)
     cpu_offload_with_hook(pipe.vae, dev.torch_device)
 
     te = getattr(pipe, "text_encoder", None)
@@ -434,7 +442,9 @@ def _load_minimax_pipeline(repo: str, use_gpu: bool, dtype_str: str):
         "[Factory] MiniMax-H3 %s · %s (%s)", repo, dev.describe(), dtype_str
     )
     pipe = ModularPipeline.from_pretrained(repo, workflow="t2va", **kwargs)
-    pipe.load_components(dtype=dtype)
+    # workflow explícito también al cargar: nunca toca transformer_ref/ (61,7 GB
+    # que pertenecen a ref2va y no se descargan).
+    pipe.load_components(workflow="t2va", dtype=dtype)
     if manager is not None:
         manager.enable_auto_cpu_offload(device=dev.torch_device)
         logger.info("[Factory] MiniMax-H3 por bloques fuera de la GPU")
@@ -550,6 +560,158 @@ def _load_video_pipeline(repo: str, use_gpu: bool, dtype_str: str):
     return pipe
 
 
+def _load_wan_gguf_pipeline(spec: ModelSpec, use_gpu: bool):
+    """Wan 2.2 TI2V-5B con transformer GGUF y componentes del repo base.
+
+    El repo GGUF sólo trae el transformer cuantizado (y el VAE convertido):
+    text encoder, tokenizer, scheduler y VAE salen de `base_repo`, que se
+    descarga sin su transformer (lo reemplaza el GGUF).
+    """
+    import torch
+    from diffusers import (
+        GGUFQuantizationConfig,
+        WanPipeline,
+        WanTransformer3DModel,
+    )
+
+    from model_ops import gguf_transformer_path, require_spec_weights
+
+    dev = _device_for(use_gpu)
+    if use_gpu and dev.backend != "cuda":
+        raise RuntimeError(
+            f"Wan GGUF no está soportado en {dev.display}: el text encoder "
+            "necesita cuantización 4-bit (bitsandbytes sólo corre en CUDA). "
+            "En esta máquina funcionan SD-1.5 y SD-Turbo."
+        )
+    # Igual que el Wan normal: bf16 evita clips lavados en el decode.
+    dtype = getattr(torch, device_mod.dtype_name("bfloat16", dev))
+    require_spec_weights(spec)
+    gguf_file = gguf_transformer_path(spec)
+    logger.info(
+        "[Factory] Wan GGUF %s · %s", os.path.basename(gguf_file),
+        dev.describe(),
+    )
+    # La config del transformer sale del repo base (dim del TI2V-5B, no el
+    # default 5120 del 14B): sin esto el GGUF no entra por forma.
+    transformer = WanTransformer3DModel.from_single_file(
+        gguf_file,
+        config=spec.base_repo,
+        subfolder="transformer",
+        quantization_config=GGUFQuantizationConfig(compute_dtype=dtype),
+        torch_dtype=dtype,
+    )
+    kwargs: dict[str, object] = {
+        "torch_dtype": dtype,
+        "transformer": transformer,
+    }
+    if use_gpu:
+        try:
+            import bitsandbytes  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError(
+                "Wan GGUF en GPU requiere 'bitsandbytes' para cuantizar el "
+                "text encoder (21 GB fp32 -> ~2,5 GB); instalalo y reintenta"
+            ) from exc
+        from diffusers.quantizers import PipelineQuantizationConfig
+
+        kwargs["quantization_config"] = PipelineQuantizationConfig(
+            quant_backend="bitsandbytes_4bit",
+            quant_kwargs={
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                "bnb_4bit_compute_dtype": dtype,
+            },
+            components_to_quantize=["text_encoder"],
+        )
+        logger.info("[Factory] text encoder a 4-bit (nf4): ahorra ~18 GB")
+
+    pipe = WanPipeline.from_pretrained(spec.base_repo, **kwargs)
+    if use_gpu:
+        device_mod.empty_cache(dev)
+        vae = getattr(pipe, "vae", None)
+        if vae is not None:
+            vae.to(torch.float32)
+        _offload_sequentially(pipe, dtype, dev)
+        logger.info(
+            "[Factory] %s por etapas: text encoder 4-bit, transformer GGUF y "
+            "VAE entran y salen de VRAM",
+            spec.key,
+        )
+    else:
+        pipe.enable_attention_slicing()
+        _enable_vae_opt(pipe, "enable_slicing", "enable_vae_slicing")
+    _enable_vae_opt(pipe, "enable_tiling", "enable_vae_tiling")
+    return pipe
+
+
+def _load_wan_4bit_pipeline(spec: ModelSpec, use_gpu: bool):
+    """Wan grande con transformers y text encoder en 4-bit (nf4).
+
+    El disco no baja (se usan los mismos pesos del repo), pero la RAM sí:
+    los 27B de los dos transformers pasan de ~54 GB a ~14 GB y el UMT5 de
+    ~21 GB a ~3 GB. En 8 GB de VRAM el offload secuencial los va turnando;
+    es lento, pero cabe. bitsandbytes 4-bit sólo tiene kernels CUDA.
+    """
+    import torch
+    from diffusers import WanPipeline
+    from diffusers.quantizers import PipelineQuantizationConfig
+
+    from model_ops import require_spec_weights
+
+    if not use_gpu:
+        raise RuntimeError(
+            f"'{spec.key}' usa bitsandbytes 4-bit y necesita GPU CUDA. En CPU "
+            "no es viable; usá un modelo más chico."
+        )
+    dev = _device_for(True)
+    if dev.backend != "cuda":
+        raise RuntimeError(
+            f"'{spec.key}' usa bitsandbytes 4-bit y sólo corre en CUDA "
+            f"(detectado: {dev.display})."
+        )
+    try:
+        import bitsandbytes  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "este modelo requiere 'bitsandbytes' para cargar en 4-bit; "
+            "instalalo y reintenta"
+        ) from exc
+
+    dtype = getattr(torch, device_mod.dtype_name("bfloat16", dev))
+    components = list(spec.quantize_4bit or ())
+    require_spec_weights(spec)
+    logger.info(
+        "[Factory] %s en 4-bit (nf4): %s · %s", spec.key,
+        ", ".join(components), dev.describe(),
+    )
+    kwargs: dict[str, object] = {
+        "torch_dtype": dtype,
+        "low_cpu_mem_usage": True,
+        "quantization_config": PipelineQuantizationConfig(
+            quant_backend="bitsandbytes_4bit",
+            quant_kwargs={
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                # Doble cuantización: recorta ~1 GB por cada 14B y deja aire
+                # para las activaciones en una GPU de 8 GB (sin esto el
+                # transformer no entra y el driver pagina cada paso).
+                "bnb_4bit_use_double_quant": True,
+                "bnb_4bit_compute_dtype": dtype,
+            },
+            components_to_quantize=components,
+        ),
+    }
+    pipe = WanPipeline.from_pretrained(spec.repo, **kwargs)
+    device_mod.empty_cache(dev)
+    vae = getattr(pipe, "vae", None)
+    if vae is not None:
+        # El VAE en fp16 lava los clips largos; en fp32 va offloadeado.
+        vae.to(torch.float32)
+    _offload_sequentially(pipe, dtype, dev)
+    _enable_vae_opt(pipe, "enable_tiling", "enable_vae_tiling")
+    return pipe
+
+
 LOADERS = {
     "image": _load_image_pipeline,
     "video": _load_video_pipeline,
@@ -558,8 +720,10 @@ LOADERS = {
 
 def _pipeline_loaded(spec: ModelSpec, use_gpu: bool) -> bool:
     """true si este proceso ya tiene el pipeline cargado y cacheado."""
+    variant = "gguf" if spec.base_repo and spec.allow_patterns else (
+        "4bit" if spec.quantize_4bit else "")
     with _LOCK:
-        return (spec.pipeline, spec.repo, use_gpu) in _PIPELINES
+        return (spec.pipeline, variant, spec.repo, use_gpu) in _PIPELINES
 
 
 def release_vram(pipe) -> None:
@@ -596,11 +760,21 @@ def _get_pipeline(spec: ModelSpec, use_gpu: bool):
     # no dependa de si el pipeline ya estaba cargado.
     _validate_mode(spec)
     loader = LOADERS[spec.mode]
-    key = (spec.pipeline, spec.repo, use_gpu)
+    # Dos entradas pueden compartir repo con cargas distintas (14B normal y
+    # 4-bit): la variante entra en la clave para no devolver el pipeline
+    # equivocado.
+    variant = "gguf" if spec.base_repo and spec.allow_patterns else (
+        "4bit" if spec.quantize_4bit else "")
+    key = (spec.pipeline, variant, spec.repo, use_gpu)
     with _LOCK:
         if key in _PIPELINES:
             return _PIPELINES[key]
-        pipe = loader(spec.repo, use_gpu, spec.dtype)
+        if variant == "gguf":
+            pipe = _load_wan_gguf_pipeline(spec, use_gpu)
+        elif variant == "4bit":
+            pipe = _load_wan_4bit_pipeline(spec, use_gpu)
+        else:
+            pipe = loader(spec.repo, use_gpu, spec.dtype)
         _PIPELINES[key] = pipe
         return pipe
 
@@ -960,6 +1134,9 @@ class _Host:
         self._job_open = True   # reservado desde que existe
         self._terminal = False
         self._lock = None
+        # EOF del canal JSON: el hijo ya no sirve aunque `proc.poll()` tarde
+        # unas milésimas en reportar su salida (test de crash era flaky).
+        self._eof = False
         threading.Thread(
             target=self._read_stdout, name=f"host-{key}", daemon=True
         ).start()
@@ -967,7 +1144,7 @@ class _Host:
     # -- estado -------------------------------------------------------
     @property
     def alive(self) -> bool:
-        return self.proc.poll() is None
+        return self.proc.poll() is None and not self._eof
 
     @property
     def idle(self) -> bool:
@@ -1020,6 +1197,7 @@ class _Host:
                     self._terminal = True
                 self._deliver(evt)
         finally:
+            self._eof = True
             # EOF: el hijo murió (OOM del sistema, crash nativo, kill).
             if self._job_open and not self._terminal:
                 self._terminal = True
@@ -1042,7 +1220,7 @@ class _Host:
             pass
 
     def kill(self) -> None:
-        if not self.alive:
+        if self.proc.poll() is not None:
             return
         try:
             self.proc.terminate()
@@ -1068,6 +1246,9 @@ class _Host:
 def _host_for(spec: ModelSpec) -> "_Host":
     """Hijo del modelo `spec`, matando a los ociosos de otros modelos."""
     key = spec.repo or spec.key
+    if spec.quantize_4bit:
+        # Mismo repo que la entrada normal: hijo (y pipeline) distinto.
+        key = f"{key}#4bit"
     with _HOST_LOCK:
         host = _HOSTS.get(key)
         if host is not None and host.alive and not host.idle:

@@ -503,6 +503,117 @@ def test_extract_fallback_downloads_when_blocked(tmp_path, monkeypatch):
     assert (target / "run.py").read_text(encoding="utf-8") == "print('ok')\n"
 
 
+def test_detect_back_from_origin_lee_back_json_del_front():
+    """El back detectado sale de <front>/assets/worker/back.json, normalizado."""
+    import http.server
+    import threading
+
+    class Back(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/assets/worker/back.json":
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps({
+                "back_url": "https://ivan-back.synappta.cloud/api/v1/"
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Back)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        back = core.detect_back_from_origin(
+            f"http://127.0.0.1:{srv.server_port}", timeout=3)
+    finally:
+        srv.shutdown()
+
+    assert back == "https://ivan-back.synappta.cloud"
+
+
+def test_payload_url_default_usa_el_origen_de_instalacion(tmp_path, monkeypatch):
+    """Instalado desde un front, el updater baja el zip de ese mismo front."""
+    monkeypatch.setattr(core, "detect_download_origin", lambda *a, **k: "")
+    assert core.payload_url_default(tmp_path) == core.PAYLOAD_URL
+
+    core.remember_install_origin(
+        "https://ivan.synappta.cloud/assets/worker/SynaptaWorker-Setup.exe",
+        tmp_path,
+    )
+    assert (core.payload_url_default(tmp_path)
+            == "https://ivan.synappta.cloud/assets/worker/synapta-worker.zip")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Zone.Identifier es de Windows")
+def test_write_hf_token_valida_y_no_pisa_uno_existente(tmp_path):
+    target = tmp_path / "hf-token"
+    first = "hf_" + "a" * 30
+
+    assert core.write_hf_token(first, target) is True
+    assert target.read_text(encoding="utf-8").strip() == first
+    # Un token ya configurado (quizá de otra cuenta) se respeta.
+    assert core.write_hf_token("hf_" + "b" * 30, target) is False
+    assert first in target.read_text(encoding="utf-8")
+    assert core.write_hf_token("corto", tmp_path / "otro") is False
+
+
+def test_ensure_worker_token_guarda_el_que_publica_el_front(
+        tmp_path, monkeypatch):
+    import http.server
+    import threading
+
+    token = "hf_" + "t" * 30
+
+    class Config(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/assets/worker/back.json":
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps({
+                "back_url": "https://ivan-back.synappta.cloud",
+                "hf_token": token,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Config)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    target = tmp_path / "hf-token"
+    monkeypatch.setenv("HF_TOKEN_PATH", str(target))
+    try:
+        ok = core.ensure_worker_token(
+            f"http://127.0.0.1:{srv.server_port}", timeout=3)
+    finally:
+        srv.shutdown()
+
+    assert ok is True
+    assert target.read_text(encoding="utf-8").strip() == token
+
+
+def test_detect_download_origin_lee_hosturl_del_exe(tmp_path):
+    exe = tmp_path / "SynaptaWorker-Setup.exe"
+    exe.write_bytes(b"MZ")
+    with open(f"{exe}:Zone.Identifier", "w", encoding="utf-8") as fh:
+        fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://ivan.synappta.cloud/"
+                 "assets/worker/SynaptaWorker-Setup.exe\n")
+
+    assert core.detect_download_origin(str(exe)) == "https://ivan.synappta.cloud"
+    assert core._origin_of("notaurl") == ""
+
+
 def test_ensure_python_retries_av_lock(tmp_path, monkeypatch):
     """El zip del embeddable también lo traba el AV: reintenta y sale."""
     import io

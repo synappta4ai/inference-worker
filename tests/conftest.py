@@ -28,6 +28,7 @@ def _no_remote_metadata(monkeypatch):
     import model_ops
 
     monkeypatch.setattr(model_ops, "remote_total_bytes", lambda repo: 0)
+    monkeypatch.setattr(model_ops, "remote_required_files", lambda repo: {})
 
 
 @pytest.fixture(autouse=True)

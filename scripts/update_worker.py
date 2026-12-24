@@ -24,9 +24,11 @@ from core import (  # noqa: E402
     download_payload,
     ensure_pip,
     ensure_python,
+    ensure_worker_token,
     extract_payload,
     install_deps,
     PAYLOAD_URL,
+    payload_url_default,
     run_doctor,
     start,
     stop_for_update,
@@ -93,13 +95,15 @@ def main() -> int:
 
     workdir = (Path(args.dir) if args.dir else default_dir()).expanduser().resolve()
     workdir.mkdir(parents=True, exist_ok=True)
+    # Token de Hugging Face del front de origen (si el despliegue lo publica).
+    ensure_worker_token(workdir=workdir)
     # Un intento nuevo supersede cualquier fallo viejo que no se haya reportado.
     (workdir / ERROR_FILE).unlink(missing_ok=True)
     stopped = False
 
     def fail(msg: str) -> int:
         write_state(workdir, {"status": "failed", "error": msg})
-        write_error(workdir, args.id, args.url or PAYLOAD_URL, msg)
+        write_error(workdir, args.id, args.url or payload_url_default(workdir), msg)
         say(f"[x] {msg}")
         # El worker es quien reporta al back: si ya lo habíamos detenido (falló
         # la extracción, las deps o el arranque) lo relanzamos para que el
@@ -115,7 +119,7 @@ def main() -> int:
 
     tmp = workdir / "_update-download.zip"
     try:
-        download_payload(args.url or PAYLOAD_URL, tmp)
+        download_payload(args.url or payload_url_default(workdir), tmp)
     except Exception as exc:
         return fail(f"descarga falló: {exc}")
 

@@ -17,6 +17,8 @@ protobuf>=5.29.3
 
 # IA core
 diffusers==0.36.0
+# Carga de transformers cuantizados GGUF (Wan2.2-TI2V-5B-GGUF).
+gguf==0.19.0
 transformers==4.57.6
 # 0.x obligatorio: huggingface_hub 2.x cambia el layout de la caché y mueve
 # utilidades privadas que model_ops usa para cancelar descargas Xet.

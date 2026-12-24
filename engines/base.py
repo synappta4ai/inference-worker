@@ -53,6 +53,21 @@ class ModelSpec:
     vram_gb: int = 8
     family: str = ""
     notes: str = ""
+    # Patrones glob de ficheros del repo que el motor no necesita. La descarga
+    # los ignora: un repo puede traer checkpoints originales o variantes que
+    # el pipeline no pide (MiniMax-H3 pesa 464 GB y t2va usa ~125 GB).
+    ignore_patterns: tuple[str, ...] = ()
+    # Modelos cuantizados (GGUF): el transformer vive en `repo` y `base_repo`
+    # aporta los demás componentes diffusers (text encoder, VAE, tokenizer…).
+    # `allow_patterns` limita `repo` (p. ej. un solo quant) y
+    # `base_ignore_patterns` descarta del base lo que el GGUF reemplaza.
+    base_repo: str = ""
+    base_ignore_patterns: tuple[str, ...] = ()
+    allow_patterns: tuple[str, ...] = ()
+    # Componentes que se cargan en 4-bit (nf4) con bitsandbytes. Sirve para
+    # modelos grandes en máquinas con poca RAM/VRAM (Wan 14B: ~75 GB → ~18 GB
+    # en RAM, pero el disco no baja). Requiere GPU CUDA.
+    quantize_4bit: tuple[str, ...] = ()
 
 
 class Engine(Protocol):
@@ -100,13 +115,6 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         mode="image", pipeline="sdxl", dtype="float16",
         steps=2, guidance_scale=0.0, max_side=512, vram_gb=8, family="sdxl",
         notes="8 GB en adelante: 512 px en 2 pasos",
-    ),
-    "SDXL-Base": ModelSpec(
-        key="SDXL-Base",
-        label="SDXL Base 1.0 (imagen HQ)",
-        engine="diffusers", repo="stabilityai/stable-diffusion-xl-base-1.0",
-        mode="image", pipeline="sdxl", dtype="float16",
-        steps=30, guidance_scale=7.5, max_side=1024, vram_gb=12, family="sdxl",
     ),
     "SDXL-1.0": ModelSpec(
         key="SDXL-1.0",
@@ -160,6 +168,20 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         steps=40, guidance_scale=5.0, max_side=720, vram_gb=40, family="wan",
         notes="multi-GPU u offload agresivo",
     ),
+    "Wan2.1-T2V-14B-4bit": ModelSpec(
+        key="Wan2.1-T2V-14B-4bit",
+        label="Wan 2.1 Video 14B (4-bit, bajo RAM)",
+        engine="diffusers", repo="Wan-AI/Wan2.1-T2V-14B-Diffusers",
+        mode="video", pipeline="wan", dtype="bfloat16",
+        steps=20, guidance_scale=5.0, max_side=320, vram_gb=8, family="wan",
+        notes=("Mismos pesos que Wan2.1-T2V-14B (74,9 GB de disco) pero los dos "
+               "transformers y el text encoder en 4-bit nf4 con doble "
+               "cuantización: ~15 GB de RAM y ~22 GB de pico al cargar (en vez "
+               "de ~58). Medido en una RTX 5070 Laptop de 8 GB: carga ~2,5 min "
+               "y a 320 px ~3 min por paso (4 pasos ~11 min). A 480 px pagina "
+               "mucho más. Sólo GPU CUDA").strip(),
+        quantize_4bit=("transformer", "transformer_2", "text_encoder"),
+    ),
     "HunyuanVideo": ModelSpec(
         key="HunyuanVideo",
         label="HunyuanVideo (video HQ)",
@@ -170,17 +192,38 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     "CogVideoX-5B": ModelSpec(
         key="CogVideoX-5B",
         label="CogVideoX 5B (video)",
-        engine="diffusers", repo="THUDM/CogVideoX-5b",
+        engine="diffusers", repo="zai-org/CogVideoX-5b",
         mode="video", pipeline="cogvideo", dtype="bfloat16",
         steps=6, guidance_scale=6.0, max_side=720, vram_gb=16, family="cogvideo",
+        notes="Repo canónico (antes THUDM/CogVideoX-5b, mismo commit): ~20 GB",
     ),
     "Wan2.2-TI2V-5B": ModelSpec(
         key="Wan2.2-TI2V-5B",
         label="Wan 2.2 TI2V-5B (Video, 5B params)",
-        engine="diffusers", repo="Wan2GP/Wan2.2-TI2V-5B",
-        mode="video", pipeline="t2v", dtype="fp8",
+        engine="diffusers", repo="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        mode="video", pipeline="t2v", dtype="bfloat16",
         steps=16, guidance_scale=6.0, max_side=720, vram_gb=6, family="wan2",
-        notes="Modelo optimizado para VRAM baja (6-8 GB) con offloading",
+        notes=("Wan 2.2 TI2V 5B en diffusers (WanPipeline con transformer_2): "
+               "~32 GB de disco; en 8 GB de VRAM con offload secuencial y "
+               "text encoder 4-bit").strip(),
+    ),
+    "Wan2.2-TI2V-5B-GGUF": ModelSpec(
+        key="Wan2.2-TI2V-5B-GGUF",
+        label="Wan 2.2 TI2V-5B GGUF Q4_K_M (video, bajo VRAM)",
+        engine="diffusers", repo="unsloth/Wan2.2-TI2V-5B-GGUF",
+        mode="video", pipeline="t2v", dtype="bfloat16",
+        steps=16, guidance_scale=6.0, max_side=720, vram_gb=6, family="wan2",
+        notes=("Transformer GGUF Q4_K_M (3,2 GB) + componentes de "
+               "Wan-AI/Wan2.2-TI2V-5B-Diffusers (~13 GB): pensado para 8 GB "
+               "de VRAM con offload secuencial y text encoder 4-bit. "
+               "El original es QuantStack/Wan2.2-TI2V-5B-GGUF; unsloth es un "
+               "espejo con el mismo archivo (mismo SHA256), por eso hay una "
+               "sola entrada").strip(),
+        allow_patterns=("Wan2.2-TI2V-5B-Q4_K_M.gguf",),
+        base_repo="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        # El transformer lo pone el GGUF; su config.json (dim 3072) sí hace
+        # falta para instanciar el modelo con la forma correcta.
+        base_ignore_patterns=("transformer/diffusion_pytorch_model*.safetensors",),
     ),
     "HunyuanVideo-1.5": ModelSpec(
         key="HunyuanVideo-1.5",
@@ -202,7 +245,21 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         engine="diffusers", repo="Lightricks/LTX-2.5-Diffusers",
         mode="video", pipeline="ltx2", dtype="bfloat16",
         steps=30, guidance_scale=3.0, max_side=768, vram_gb=48, family="ltx2.5",
-        notes="video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y offload",
+        notes=("video y sonido juntos (LTX2Pipeline); necesita diffusers>=0.40 y "
+               "offload. Repo con acceso restringido: aceptá la licencia en "
+               "Hugging Face e iniciá sesión con un token (HF_TOKEN). Pide "
+               "~76 GB libres.").strip(),
+        # El repo pesa 162 GiB: trae transformer_full/, upsamplers, una LoRA
+        # suelta y shards duplicados (of-00008 y el archivo único de connectors).
+        # LTX2Pipeline usa el índice of-00004 y connectors of-00002.
+        ignore_patterns=(
+            "transformer_full/*",
+            "transformer/*-of-00008.safetensors",
+            "connectors/diffusion_pytorch_model.safetensors",
+            "latent_upsampler/*",
+            "temporal_latent_upsampler/*",
+            "ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
+        ),
     ),
     "MiniMax-H3-High": ModelSpec(
         key="MiniMax-H3-High",
@@ -212,53 +269,12 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         steps=30, guidance_scale=1.0, max_side=768, vram_gb=48, family="minimax",
         notes=("Calidad máxima (BF16 sin cuantizar): video + audio en un "
                "denoising. En VRAM baja corre por bloques desde RAM/disco: "
-               "lento pero es la opción de mayor calidad. Pide ~124 GB libres "
+               "lento pero es la opción de mayor calidad. Pide ~135 GB libres "
                "y 64 GB de RAM (32 GB es el mínimo absoluto).").strip(),
-    ),
-    "Kandinsky5": ModelSpec(
-        key="Kandinsky5",
-        label="Kandinsky 5 (vía bridge V1)",
-        engine="v1_bridge", repo="ai-forever/Kandinsky5.0",
-        mode="video", pipeline="kandinsky5", dtype="bfloat16",
-        steps=30, vram_gb=40, family="kandinsky",
-    ),
-    "Krea2": ModelSpec(
-        key="Krea2",
-        label="Krea 2 (vía bridge V1)",
-        engine="v1_bridge", repo="krea/krea-2",
-        mode="image", pipeline="krea2", dtype="bfloat16",
-        steps=28, vram_gb=32, family="krea",
-    ),
-    "LongCat-Video": ModelSpec(
-        key="LongCat-Video",
-        label="LongCat Video (vía bridge V1)",
-        engine="v1_bridge", repo="meituan-longcat/LongCat-Video",
-        mode="video", pipeline="longcat", dtype="bfloat16",
-        steps=30, vram_gb=40, family="longcat",
-    ),
-    "Ideogram4": ModelSpec(
-        key="Ideogram4",
-        label="Ideogram 4 (vía bridge V1)",
-        engine="v1_bridge", repo="ideogram-ai/ideogram-v4",
-        mode="image", pipeline="ideogram4", dtype="bfloat16",
-        steps=28, vram_gb=32, family="ideogram",
-    ),
-    "Z-Image": ModelSpec(
-        key="Z-Image",
-        label="Z-Image (vía bridge V1)",
-        engine="v1_bridge", repo="tongyi/Z-Image",
-        mode="image", pipeline="z_image", dtype="bfloat16",
-        steps=20, vram_gb=16, family="z_image",
-    ),
-
-    # ==================================================================
-    # MÚSICA — vía bridge V1 (código propietario, no corre local)
-    # ==================================================================
-    "YuE2-Music": ModelSpec(
-        key="YuE2-Music",
-        label="YuE2 (música completa con voz, vía bridge V1)",
-        engine="v1_bridge", repo="microsoft/YuE2",
-        mode="audio", pipeline="yue2", vram_gb=24, family="music",
+        # t2va usa transformer/ + componentes compartidos; FL2VA/, Ref2VA/ y
+        # transformer_ref/ son otros workflows (el repo completo pesa 464 GB).
+        ignore_patterns=("FL2VA/*", "Ref2VA/*", "transformer_ref/*",
+                         "assets/*", "docs/*", "scripts/*"),
     ),
 }
 
@@ -275,6 +291,8 @@ CATALOG_ENV = "BM_MODEL_CATALOG"
 _SPEC_FIELDS = (
     "label", "engine", "repo", "mode", "pipeline", "dtype", "steps",
     "guidance_scale", "max_side", "vram_gb", "family", "notes",
+    "ignore_patterns", "base_repo", "base_ignore_patterns", "allow_patterns",
+    "quantize_4bit",
 )
 _ENGINES = ("diffusers", "v1_bridge", "mock")
 
@@ -303,6 +321,11 @@ def _spec_from_entry(key: str, raw: object) -> ModelSpec:
             key, raw["key"],
         )
     kwargs = {f: raw[f] for f in _SPEC_FIELDS if raw.get(f) is not None}
+    for field_name in ("ignore_patterns", "base_ignore_patterns",
+                       "allow_patterns", "quantize_4bit"):
+        if field_name in kwargs:
+            # YAML trae una lista; ModelSpec declara una tupla (asdict iguala).
+            kwargs[field_name] = tuple(kwargs[field_name] or ())
     # repo es posicional obligatorio en ModelSpec: los mock no tienen pesos.
     kwargs.setdefault("repo", None)
     engine = str(kwargs.get("engine", ""))

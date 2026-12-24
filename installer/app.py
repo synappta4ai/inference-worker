@@ -79,6 +79,7 @@ class InstallerApp(tk.Tk):
 
         self.msgs: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self.busy = False
+        self._back_edited = False
         self.workdir = core.default_dir()
 
         # Log en vivo: lo que imprime core (descargas, pip, doctor) llega
@@ -96,6 +97,9 @@ class InstallerApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # Arranca mostrando install o status según lo que ya exista.
         self.after(150, self._bootstrap)
+        # Back del front desde el que se bajó este instalador (si se conoce):
+        # sólo pre-carga el campo editable de la pantalla de emparejar.
+        threading.Thread(target=self._detect_back, daemon=True).start()
 
     # ── construcción ─────────────────────────────────────────────
     def _build_styles(self) -> None:
@@ -195,6 +199,9 @@ class InstallerApp(tk.Tk):
         back_entry = ttk.Entry(card, textvariable=self.back_var,
                                font=(FONT_FAMILY, 11))
         back_entry.pack(fill="x", pady=(2, 12))
+        # Si el usuario escribe otra URL, la detección automática no la pisa.
+        back_entry.bind("<KeyRelease>",
+                        lambda _e: setattr(self, "_back_edited", True))
 
         ttk.Label(card, text="Código de 6 dígitos",
                   style="Muted.TLabel").pack(anchor="w")
@@ -357,8 +364,24 @@ class InstallerApp(tk.Tk):
             self.paired_banner.configure(
                 text=f"Esta máquina ya está conectada a {st['back_url']}. "
                      "Si la querés pasar a otra URL, pegá un código NUEVO de esa app.")
+            if not self._back_edited and \
+                    self.back_var.get().strip() in ("", core.DEFAULT_BACK):
+                self.back_var.set(st["back_url"])
         else:
             self.paired_banner.configure(text="")
+
+    def _detect_back(self) -> None:
+        """Busca el back del front de origen y lo encola para la GUI."""
+        try:
+            origin = core.detect_download_origin()
+            if not origin:
+                return
+            core.remember_install_origin(origin)
+            back = core.detect_back_from_origin(origin)
+            if back:
+                self.msgs.put(("back_detected", back))
+        except Exception:  # noqa: BLE001 — prefill best-effort
+            pass
 
     def on_pair(self) -> None:
         if self.busy:
@@ -608,6 +631,13 @@ class InstallerApp(tk.Tk):
                     self.update_btn.state(["!disabled"])
                     self._log_line(f"✘ {payload}")
                     messagebox.showerror(APP_TITLE, payload)
+                elif kind == "back_detected":
+                    current = self.back_var.get().strip()
+                    if not self._back_edited and current in ("", core.DEFAULT_BACK):
+                        self.back_var.set(payload)
+                        self.pair_msg.configure(
+                            text=f"URL detectada desde la descarga: {payload} "
+                                 "(podés cambiarla).")
                 elif kind == "pair_err":
                     self._set_busy(False)
                     self.pair_msg.configure(text=payload)

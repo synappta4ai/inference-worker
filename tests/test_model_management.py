@@ -4,6 +4,8 @@ Todas las pruebas son herméticas: usan una caché HF temporal y sustituyen
 `snapshot_download`, de modo que nunca tocan la red ni descargan pesos.
 """
 
+import dataclasses
+import json
 import threading
 import time
 
@@ -157,10 +159,156 @@ class TestInspectRepo:
             stop.set()
             assert wait_for(lambda: not ops._running(ops._ops["demo"]))
 
+    def test_manifest_missing_shard_is_not_ready(self, tmp_path, monkeypatch):
+        """Manifiesto con un shard ausente: la caché cortada no está lista."""
+        cache = use_demo_cache(tmp_path, monkeypatch)
+        write_cache_file(
+            cache, "models--org--demo", ".synapta-manifest.json",
+            content=json.dumps({"files": {
+                "model.safetensors": 32, "config.json": 4,
+            }}).encode(),
+        )
+        write_cache_file(cache, "models--org--demo", "snapshots", "rev",
+                         "config.json", content=b"x" * 4)
+
+        state = model_ops.ModelOps().snapshot("demo")
+
+        assert state.state == model_ops.IDLE
+        assert state.downloaded is False
+        assert state.bytes_downloaded == 4
+        assert state.total_bytes == 36
+
+    def test_manifest_complete_repo_reports_ready(self, tmp_path, monkeypatch):
+        cache = use_demo_cache(tmp_path, monkeypatch)
+        write_cache_file(
+            cache, "models--org--demo", ".synapta-manifest.json",
+            content=json.dumps({"files": {
+                "model.safetensors": 32, "config.json": 4,
+            }}).encode(),
+        )
+        write_cache_file(cache, "models--org--demo", "snapshots", "rev",
+                         "model.safetensors", content=b"x" * 32)
+        write_cache_file(cache, "models--org--demo", "snapshots", "rev",
+                         "config.json", content=b"x" * 4)
+
+        state = model_ops.ModelOps().snapshot("demo")
+
+        assert state.state == model_ops.READY
+        assert state.downloaded is True
+        assert state.progress == 100.0
+
+    def test_index_con_shards_ausentes_no_esta_listo(self, tmp_path, monkeypatch):
+        """Repo compartido sin manifiesto: el index delata los shards que faltan."""
+        cache = use_demo_cache(tmp_path, monkeypatch)
+        write_cache_file(
+            cache, "models--org--demo", "snapshots", "rev",
+            "transformer/diffusion_pytorch_model.safetensors.index.json",
+            content=json.dumps({"weight_map": {
+                "a": "diffusion_pytorch_model-00001.safetensors",
+                "b": "diffusion_pytorch_model-00002.safetensors",
+            }}).encode(),
+        )
+        write_cache_file(
+            cache, "models--org--demo", "snapshots", "rev",
+            "transformer/diffusion_pytorch_model-00001.safetensors",
+            content=b"x" * 32,
+        )
+
+        assert model_ops.inspect_repo("org/demo").complete is False
+
     def test_unknown_key_raises(self, tmp_path, monkeypatch):
         use_demo_cache(tmp_path, monkeypatch)
         with pytest.raises(KeyError):
             model_ops.ModelOps().snapshot("missing")
+
+
+GGUF_SPEC = ModelSpec(
+    key="demo-gguf",
+    label="Modelo GGUF demo",
+    engine="diffusers",
+    repo="org/demo-gguf",
+    mode="video",
+    pipeline="t2v",
+    dtype="bfloat16",
+    vram_gb=6,
+    family="wan2",
+    allow_patterns=("model-Q4_K_M.gguf",),
+    base_repo="org/demo-base",
+    base_ignore_patterns=("transformer/diffusion_pytorch_model*.safetensors",),
+)
+
+
+class TestMultiRepoModel:
+    """Modelo GGUF: transformer en un repo y componentes base en otro."""
+
+    def _setup(self, tmp_path, monkeypatch):
+        cache = tmp_path / "hf-cache"
+        cache.mkdir()
+        monkeypatch.setattr(model_ops, "HF_HUB_CACHE", str(cache))
+        monkeypatch.setitem(model_ops.MODEL_CATALOG, "demo-gguf", GGUF_SPEC)
+        sizes = {
+            "org/demo-base": {"text_encoder/model.safetensors": 32},
+            "org/demo-gguf": {"model-Q4_K_M.gguf": 16},
+        }
+        monkeypatch.setattr(
+            model_ops, "remote_required_files",
+            lambda repo, *args: dict(sizes.get(repo, {})),
+        )
+        return cache
+
+    @staticmethod
+    def _fake_download(cache):
+        def fake(repo, tqdm_class=None, max_workers=None, **kwargs):
+            if repo == "org/demo-base":
+                assert kwargs.get("ignore_patterns") == [
+                    "transformer/diffusion_pytorch_model*.safetensors"]
+                assert "allow_patterns" not in kwargs
+                write_cache_file(
+                    cache, "models--org--demo-base", "snapshots", "rev",
+                    "text_encoder/model.safetensors", content=b"x" * 32)
+            else:
+                assert kwargs.get("allow_patterns") == ["model-Q4_K_M.gguf"]
+                assert "ignore_patterns" not in kwargs
+                write_cache_file(
+                    cache, "models--org--demo-gguf", "snapshots", "rev",
+                    "model-Q4_K_M.gguf", content=b"x" * 16)
+        return fake
+
+    def test_download_baja_ambos_repos_y_suma_el_total(
+            self, tmp_path, monkeypatch):
+        cache = self._setup(tmp_path, monkeypatch)
+        monkeypatch.setattr(model_ops, "snapshot_download",
+                            self._fake_download(cache))
+
+        ops = model_ops.ModelOps()
+        ops.start_download("demo-gguf")
+        assert wait_for(lambda: not ops._running(ops._ops["demo-gguf"]))
+        state = ops.snapshot("demo-gguf")
+
+        assert state.state == model_ops.READY
+        assert state.downloaded is True
+        assert state.total_bytes == 48
+        assert model_ops.gguf_transformer_path(GGUF_SPEC).endswith(
+            "model-Q4_K_M.gguf")
+
+        # Si falta el .gguf, el modelo deja de estar listo: el manifiesto
+        # propio de cada repo lo detecta (no lo tapa el repo base).
+        (cache / "models--org--demo-gguf" / "snapshots" / "rev"
+         / "model-Q4_K_M.gguf").unlink()
+        assert ops.snapshot("demo-gguf").downloaded is False
+
+    def test_delete_libera_los_dos_repos(self, tmp_path, monkeypatch):
+        cache = self._setup(tmp_path, monkeypatch)
+        monkeypatch.setattr(model_ops, "snapshot_download",
+                            self._fake_download(cache))
+        ops = model_ops.ModelOps()
+        ops.start_download("demo-gguf")
+        assert wait_for(lambda: not ops._running(ops._ops["demo-gguf"]))
+
+        ops.delete("demo-gguf")
+
+        assert not (cache / "models--org--demo-base").exists()
+        assert not (cache / "models--org--demo-gguf").exists()
 
 
 class TestDownloadLifecycle:
@@ -183,6 +331,59 @@ class TestDownloadLifecycle:
         assert finished.state == model_ops.IDLE
         assert finished.error == ""
 
+    def test_download_refuses_when_disk_is_full(self, tmp_path, monkeypatch):
+        """Sin espacio libre se falla antes de llenar el disco a mitad de bajada."""
+        use_demo_cache(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            model_ops, "remote_required_files",
+            lambda repo: {"model.safetensors": 10 ** 15},
+        )
+        called = []
+        monkeypatch.setattr(
+            model_ops, "snapshot_download",
+            lambda *a, **kw: called.append(1),
+        )
+
+        ops = model_ops.ModelOps()
+        ops.start_download("demo")
+        assert wait_for(lambda: not ops._running(ops._ops["demo"]))
+        state = ops.snapshot("demo")
+
+        assert not called, "bajó pesos aunque no entraban en disco"
+        assert state.state == model_ops.FAILED
+        assert "espacio insuficiente" in state.error
+        assert state.downloaded is False
+        assert state.bytes_downloaded == 0
+
+    def test_download_filters_ignored_paths_and_saves_manifest(
+            self, tmp_path, monkeypatch):
+        cache = use_demo_cache(tmp_path, monkeypatch)
+        spec = dataclasses.replace(DEMO_SPEC, ignore_patterns=("extra/*",))
+        monkeypatch.setitem(model_ops.MODEL_CATALOG, "demo", spec)
+        monkeypatch.setattr(
+            model_ops, "remote_required_files",
+            lambda repo, *args: {"model.safetensors": 32, "config.json": 4},
+        )
+        seen = {}
+
+        def fake(repo, tqdm_class=None, max_workers=None, ignore_patterns=None):
+            seen["ignore"] = ignore_patterns
+            write_cache_file(cache, "models--org--demo", "snapshots", "rev",
+                             "model.safetensors", content=b"x" * 32)
+            write_cache_file(cache, "models--org--demo", "snapshots", "rev",
+                             "config.json", content=b"x" * 4)
+
+        monkeypatch.setattr(model_ops, "snapshot_download", fake)
+        ops = model_ops.ModelOps()
+        ops.start_download("demo")
+        assert wait_for(lambda: not ops._running(ops._ops["demo"]))
+        state = ops.snapshot("demo")
+
+        assert seen["ignore"] == ["extra/*"]
+        assert state.state == model_ops.READY
+        assert state.downloaded is True
+        assert state.bytes_downloaded == 36
+
     def test_failed_download_reports_error(self, tmp_path, monkeypatch):
         use_demo_cache(tmp_path, monkeypatch)
 
@@ -198,6 +399,52 @@ class TestDownloadLifecycle:
 
         assert state.state == model_ops.FAILED
         assert "red caída" in state.error
+
+    def test_gated_repo_error_is_actionable(self, tmp_path, monkeypatch):
+        """Un repo con acceso restringido explica licencia y token, no 401 crudo."""
+        use_demo_cache(tmp_path, monkeypatch)
+
+        class GatedRepoError(RuntimeError):
+            pass
+
+        def gated(repo, tqdm_class=None, max_workers=None):
+            raise GatedRepoError(
+                "401 Client Error. Cannot access gated repo for url "
+                "https://huggingface.co/org/demo/resolve/x/.gitattributes. "
+                "Access to model org/demo is restricted."
+            )
+
+        monkeypatch.setattr(model_ops, "snapshot_download", gated)
+        ops = model_ops.ModelOps()
+        ops.start_download("demo")
+        assert wait_for(lambda: not ops._running(ops._ops["demo"]))
+        state = ops.snapshot("demo")
+
+        assert state.state == model_ops.FAILED
+        assert "acceso restringido" in state.error
+        assert "https://huggingface.co/org/demo" in state.error
+        assert "HF_TOKEN" in state.error
+
+    def test_missing_repo_error_is_actionable(self, tmp_path, monkeypatch):
+        use_demo_cache(tmp_path, monkeypatch)
+
+        class RepositoryNotFoundError(RuntimeError):
+            pass
+
+        def missing(repo, tqdm_class=None, max_workers=None):
+            raise RepositoryNotFoundError(
+                "401 Client Error. Repository Not Found for url: "
+                "https://huggingface.co/api/models/org/demo/revision/main."
+            )
+
+        monkeypatch.setattr(model_ops, "snapshot_download", missing)
+        ops = model_ops.ModelOps()
+        ops.start_download("demo")
+        assert wait_for(lambda: not ops._running(ops._ops["demo"]))
+        state = ops.snapshot("demo")
+
+        assert state.state == model_ops.FAILED
+        assert "no existe o no es público" in state.error
 
     def test_cancel_aborts_progress_bar(self, tmp_path, monkeypatch):
         use_demo_cache(tmp_path, monkeypatch)
