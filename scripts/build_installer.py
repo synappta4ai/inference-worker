@@ -1,4 +1,4 @@
-"""Genera el instalador gráfico: SynaptaWorker-Setup.exe (PyInstaller).
+"""Genera el instalador gráfico con la versión en el nombre (PyInstaller).
 
     py -3 scripts/build_installer.py [--into-front]
 
@@ -8,11 +8,15 @@ Qué empaqueta:
   * _cacert.pem    → raíces CA (PyInstaller y el Python embeddable no
                      traen store propio; sin esto pip/HTTPS fallarían)
 
+El nombre lleva la versión antes de `.exe` (SynaptaWorker-Setup-0.2.32.exe):
+un archivo bajado se reconoce sin abrirlo.
+
 Salida:
-  dist/SynaptaWorker-Setup.exe                      (onefile, sin consola)
-  ../front-synapta/src/assets/worker/SynaptaWorker-Setup.exe   (--into-front)
-  ../front-synapta/src/assets/worker/synapta-worker.zip        (--into-front)
-  ../front-synapta/src/assets/worker/synapta-worker.sha256     (--into-front)
+  dist/SynaptaWorker-Setup-<versión>.exe                    (onefile, sin consola)
+  ../front-synappta/src/assets/worker/SynaptaWorker-Setup-<versión>.exe
+  ../front-synappta/src/assets/worker/synapta-worker-installer.txt (--into-front)
+  ../front-synapta/src/assets/worker/synapta-worker.zip          (--into-front)
+  ../front-synappta/src/assets/worker/synapta-worker.sha256       (--into-front)
 
 Antivirus (falsos positivos de Windows Defender): el .exe sale con --noupx
 porque empaquetar/comprimir el bootloader es una señal heurística típica.
@@ -43,6 +47,13 @@ FRONT_ASSETS = WORKER_ROOT.parent / "front-synappta" / "src" / "assets" / "worke
 
 sys.path.insert(0, str(WORKER_ROOT))
 from installer import core  # noqa: E402
+from bridge import BRIDGE_VERSION  # noqa: E402
+
+# Nombre del instalador: la versión va antes de `.exe`.
+SETUP_NAME = f"SynaptaWorker-Setup-{BRIDGE_VERSION}"
+EXE_NAME = f"{SETUP_NAME}.exe" if sys.platform == "win32" else SETUP_NAME
+# El panel de GPU lee este archivo para armar el enlace de descarga.
+INSTALLER_MANIFEST = "synapta-worker-installer.txt"
 
 
 def build(into_front: bool = False) -> Path:
@@ -62,7 +73,7 @@ def build(into_front: bool = False) -> Path:
         # Sin UPX: comprimir el bootloader dispara heurísticas de antivirus
         # (falsos positivos) sin aportar casi nada al tamaño final.
         "--noupx",
-        "--name", "SynaptaWorker-Setup",
+        "--name", SETUP_NAME,
         "--paths", str(WORKER_ROOT),
         "--add-data", f"{payload}{sep}_payload.zip",
         "--add-data", f"{cacert}{sep}_cacert.pem",
@@ -76,15 +87,19 @@ def build(into_front: bool = False) -> Path:
     if rc != 0:
         raise SystemExit(f"PyInstaller falló ({rc})")
 
-    exe = WORKER_ROOT / "dist" / (
-        "SynaptaWorker-Setup.exe" if sys.platform == "win32"
-        else "SynaptaWorker-Setup")
+    exe = WORKER_ROOT / "dist" / EXE_NAME
     if not exe.exists():
         raise SystemExit(f"no apareció {exe}")
 
     if into_front:
         FRONT_ASSETS.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(exe, FRONT_ASSETS / "SynaptaWorker-Setup.exe")
+        # Instaladores viejos de otras versiones: no se sirven, se borran.
+        for old in FRONT_ASSETS.glob("SynaptaWorker-Setup*.exe"):
+            if old.name != EXE_NAME:
+                old.unlink()
+        shutil.copy2(exe, FRONT_ASSETS / EXE_NAME)
+        (FRONT_ASSETS / INSTALLER_MANIFEST).write_text(
+            EXE_NAME + "\n", encoding="utf-8")
         zip_dest = FRONT_ASSETS / "synapta-worker.zip"
         core.build_payload(WORKER_ROOT, zip_dest)  # siempre fresco
         # El panel manda este hash con el pedido de actualización y el agente
@@ -94,8 +109,9 @@ def build(into_front: bool = False) -> Path:
         (FRONT_ASSETS / "synapta-worker.sha256").write_text(
             zip_sha + "\n", encoding="utf-8")
         print(f"→ hash del zip: {zip_sha}")
-        print(f"→ copiado al front: {(FRONT_ASSETS / 'SynaptaWorker-Setup.exe').name}"
-              f" ({(FRONT_ASSETS / 'SynaptaWorker-Setup.exe').stat().st_size // 1024} KB)")
+        copiado = FRONT_ASSETS / EXE_NAME
+        print(f"→ copiado al front: {copiado.name}"
+              f" ({copiado.stat().st_size // 1024} KB)")
         print(f"→ zip no-Windows regenerado: {zip_dest.name}"
               f" ({zip_dest.stat().st_size // 1024} KB)")
 

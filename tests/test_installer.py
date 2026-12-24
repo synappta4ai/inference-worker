@@ -244,8 +244,11 @@ def test_bundled_payload_is_a_real_zip_after_build():
     Es el caso exacto que rompía: si el layout del bundle cambia (otro
     PyInstaller, otro `--add-data`), este test lo caza antes de publicarlo.
     """
-    exe = Path(__file__).resolve().parent.parent / "dist" / (
-        "SynaptaWorker-Setup.exe" if os.name == "nt" else "SynaptaWorker-Setup")
+    # El nombre lleva la versión (`SynaptaWorker-Setup-0.2.32.exe`): se busca
+    # por patrón para no atarlo a una versión concreta.
+    dist = Path(__file__).resolve().parent.parent / "dist"
+    candidatos = sorted(dist.glob("SynaptaWorker-Setup-*.exe"))
+    exe = candidatos[-1] if candidatos else dist / "no-hay-exe"
     if not exe.is_file():
         pytest.skip("no hay dist/ construido en esta máquina")
     from PyInstaller.archive.readers import CArchiveReader
@@ -604,7 +607,7 @@ def test_ensure_worker_token_guarda_el_que_publica_el_front(
 
 
 def test_detect_download_origin_lee_hosturl_del_exe(tmp_path):
-    exe = tmp_path / "SynaptaWorker-Setup.exe"
+    exe = tmp_path / "SynaptaWorker-Setup-0.2.32.exe"
     exe.write_bytes(b"MZ")
     with open(f"{exe}:Zone.Identifier", "w", encoding="utf-8") as fh:
         fh.write("[ZoneTransfer]\nZoneId=3\nHostUrl=https://ivan.synappta.cloud/"
