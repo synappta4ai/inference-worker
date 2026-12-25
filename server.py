@@ -169,6 +169,7 @@ class InferenceServicer(inference_pb2_grpc.InferenceServiceServicer):
                 steps=int(m["steps"]),
                 vram_gb=int(m.get("vram_gb") or 0),
                 family=m["family"],
+                tasks=list(m.get("tasks") or ()),
                 notes=m.get("notes") or "",
                 available=available,
                 downloaded=state.downloaded,

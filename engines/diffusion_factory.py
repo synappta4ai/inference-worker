@@ -362,14 +362,14 @@ def _warmup_text_encoder(pipe, te, torch, dev=None) -> None:
 
 
 # ----------------------------------------------------------------------
-# Familias de video de alta gama (LTX-2.5 y MiniMax-H3)
+# Familias de video de alta gama (LTX-2.5, MiniMax-H3 y Pika H3 Flex)
 # ----------------------------------------------------------------------
-# Las dos existen en diffusers >= 0.40, que arrastra huggingface-hub 1.x y eso
-# rompe transformers 4.57 (pide hub < 1.0) — la pila que el instalador fija a
-# propósito porque hub 1.x cambia el layout de la caché de pesos. Por eso estas
-# familias se importan tarde y, si no están, el worker dice qué instalar en vez
-# de fallar con AttributeError en medio de la carga.
-MIN_HQ_DIFFUSERS = "0.40"
+# Todas existen en diffusers >= 0.43 (el ModularPipeline de MiniMax-H3 y el
+# de Pika H3 Flex, con el cargador de LoRA MiniMaxH3LoraLoaderMixin).
+# requirements.txt fija esa pila (diffusers 0.43 + transformers 5.x). Igual se
+# importan tarde y, si no están, el worker dice qué instalar en vez de fallar
+# con AttributeError en medio de la carga.
+MIN_HQ_DIFFUSERS = "0.43"
 
 
 def _import_pipeline_class(name: str):
@@ -382,10 +382,9 @@ def _import_pipeline_class(name: str):
         raise RuntimeError(
             f"este modelo necesita diffusers>={MIN_HQ_DIFFUSERS} "
             f"(instalado: {instalado}): la clase {name} todavía no "
-            "existe. El instalador fija 0.36 porque diffusers 0.40 sube "
-            "huggingface-hub a 1.x y eso rompe transformers y la caché de "
-            "pesos. En un worker de video HQ: pip install -U diffusers "
-            "transformers."
+            "existe. Actualizá el worker (requirements.txt) o corré "
+            "pip install -U -r requirements.txt para instalar la pila de "
+            "video HQ."
         )
     return cls
 
@@ -449,6 +448,234 @@ def _load_minimax_pipeline(repo: str, use_gpu: bool, dtype_str: str):
     if manager is not None:
         manager.enable_auto_cpu_offload(device=dev.torch_device)
         logger.info("[Factory] MiniMax-H3 por bloques fuera de la GPU")
+    return pipe
+
+
+def _hq_dtype(torch) -> dict:
+    """dtype por componente de los pipelines de video HQ: VAE en fp32."""
+    return {"vae": torch.float32, "audio_vae": torch.float32,
+            "default": torch.bfloat16}
+
+
+def _hq_manager():
+    """ComponentsManager: mueve cada componente dentro y fuera de la GPU."""
+    return _import_pipeline_class("ComponentsManager")()
+
+
+def _load_pika_h3_flex_pipeline(repo: str, use_gpu: bool, dtype_str: str):
+    """Pika H3 Flex: ModularPipeline de seis pasos con su adaptador fl2va.
+
+    El adaptador `fl2va/adapter.safetensors` sirve los workflows `fl2va`
+    (`prompt` y, opcionalmente, la primera imagen) y `t2va` (sólo texto): los
+    dos usan `transformer/`. `ref2va` usa el otro transformer y no se carga
+    acá. Seis pasos fijos: el pipeline no acepta `num_inference_steps`.
+    """
+    import torch
+
+    ModularPipeline = _import_pipeline_class("ModularPipeline")
+    dev = _device_for(use_gpu)
+
+    from model_ops import require_weights  # tardío: evita ciclo de imports
+
+    require_weights(repo)
+    kwargs: dict = {}
+    manager = None
+    if use_gpu:
+        # 61,7 GB de transformer + 62 GB de text encoder no conviven en una
+        # GPU: el manager los sube por bloques y los devuelve a CPU.
+        manager = _hq_manager()
+        kwargs["components_manager"] = manager
+
+    logger.info(
+        "[Factory] Pika H3 Flex %s · %s (%s)", repo, dev.describe(), dtype_str
+    )
+    pipe = ModularPipeline.from_pretrained(repo, workflow="fl2va", **kwargs)
+    pipe.load_components(dtype=_hq_dtype(torch))
+    pipe.load_lora_weights(repo, weight_name="fl2va/adapter.safetensors")
+    if manager is not None:
+        manager.enable_auto_cpu_offload(device=dev.torch_device)
+        logger.info("[Factory] Pika H3 Flex por bloques fuera de la GPU")
+    return pipe
+
+
+def _load_pika_lora_pipeline(spec: ModelSpec, use_gpu: bool):
+    """MiniMax-H3 (t2va) con la LoRA Turbo de Pika H3 Flex.
+
+    La LoRA es un archivo de la comunidad con el formato `diffusion_model.*`;
+    el mixin de MiniMax-H3 lo convierte y lo aplica sobre los pesos base. El
+    archivo es el de 4 pasos fl2va, que entrena sobre el mismo transformer que
+    usa t2va.
+    """
+    import torch
+
+    ModularPipeline = _import_pipeline_class("ModularPipeline")
+    dev = _device_for(use_gpu)
+    base_repo = spec.base_repo or "MiniMaxAI/MiniMax-H3"
+
+    from model_ops import local_repo_file, require_spec_weights
+
+    require_spec_weights(spec)
+    weight = next(iter(spec.allow_patterns or ()), "")
+    weight_path = local_repo_file(spec.repo, weight) if weight else ""
+    if not weight_path:
+        raise RuntimeError(
+            f"no encontré {weight or 'la LoRA'} en la caché de '{spec.repo}'. "
+            "Descargala desde el panel Tu GPU y reintentá."
+        )
+    kwargs: dict = {}
+    manager = None
+    if use_gpu:
+        manager = _hq_manager()
+        kwargs["components_manager"] = manager
+
+    logger.info(
+        "[Factory] MiniMax-H3 + LoRA Pika (%s) · %s", weight, dev.describe()
+    )
+    pipe = ModularPipeline.from_pretrained(base_repo, workflow="t2va", **kwargs)
+    pipe.load_components(workflow="t2va", dtype=torch.bfloat16)
+    pipe.load_lora_weights(weight_path)
+    if manager is not None:
+        manager.enable_auto_cpu_offload(device=dev.torch_device)
+        logger.info("[Factory] MiniMax-H3 + LoRA Pika por bloques fuera de la GPU")
+    return pipe
+
+
+def _load_wan_vace_pipeline(spec: ModelSpec, use_gpu: bool):
+    """Wan 2.1 VACE 1.3B: WanVACEPipeline (diffusers).
+
+    Acepta texto suelto (texto → video) y una imagen de referencia
+    (`reference_images`), que es lo único que el pedido puede transportar: el
+    video/máscara de control de VACE no viaja en el proto.
+    """
+    import torch
+
+    WanVACEPipeline = _import_pipeline_class("WanVACEPipeline")
+    dev = _device_for(use_gpu)
+    if use_gpu and dev.backend != "cuda":
+        raise RuntimeError(
+            f"Wan VACE no está soportado en {dev.display}: el text encoder "
+            "necesita cuantización 4-bit (bitsandbytes sólo corre en CUDA). "
+            "En esta máquina funcionan SD-1.5 y SD-Turbo."
+        )
+    dtype = getattr(torch, device_mod.dtype_name("bfloat16", dev))
+    kwargs: dict = {"torch_dtype": dtype}
+    if use_gpu:
+        try:
+            import bitsandbytes  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError(
+                "Wan VACE en GPU requiere 'bitsandbytes' para cuantizar el "
+                "text encoder (21 GB fp32 -> ~2,5 GB); instalalo y reintenta"
+            ) from exc
+        from diffusers.quantizers import PipelineQuantizationConfig
+
+        kwargs["quantization_config"] = PipelineQuantizationConfig(
+            quant_backend="bitsandbytes_4bit",
+            quant_kwargs={
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                "bnb_4bit_compute_dtype": dtype,
+            },
+            components_to_quantize=["text_encoder"],
+        )
+
+    from model_ops import require_weights  # tardío: evita ciclo de imports
+
+    require_weights(spec.repo or "")
+    logger.info(
+        "[Factory] Wan VACE %s · %s", spec.repo, dev.describe()
+    )
+    pipe = WanVACEPipeline.from_pretrained(spec.repo or "", **kwargs)
+    if use_gpu:
+        device_mod.empty_cache(dev)
+        vae = getattr(pipe, "vae", None)
+        if vae is not None:
+            vae.to(torch.float32)
+        if "quantization_config" in kwargs:
+            _offload_sequentially(pipe, dtype, dev)
+        else:
+            _enable_offload(pipe, dev)
+    else:
+        pipe.enable_attention_slicing()
+        _enable_vae_opt(pipe, "enable_slicing", "enable_vae_slicing")
+    _enable_vae_opt(pipe, "enable_tiling", "enable_vae_tiling")
+    return pipe
+
+
+def _load_svd_pipeline(repo: str, use_gpu: bool, dtype_str: str):
+    """Stable Video Diffusion XT: imagen → video con StableVideoDiffusionPipeline.
+
+    Sólo hay pesos fp16 (`variant="fp16"`): el repo trae además copias fp32
+    y single-file que el catálogo ignora para no bajar lo mismo tres veces.
+    """
+    import torch
+
+    StableVideoDiffusionPipeline = _import_pipeline_class(
+        "StableVideoDiffusionPipeline"
+    )
+    dev = _device_for(use_gpu)
+    dtype = torch.float16
+
+    from model_ops import require_weights  # tardío: evita ciclo de imports
+
+    require_weights(repo)
+    logger.info("[Factory] SVD %s · %s", repo, dev.describe())
+    pipe = StableVideoDiffusionPipeline.from_pretrained(
+        repo, torch_dtype=dtype, variant="fp16",
+    )
+    if use_gpu:
+        device_mod.empty_cache(dev)
+        _enable_offload(pipe, dev)
+    else:
+        pipe.enable_attention_slicing()
+    _enable_vae_opt(pipe, "enable_slicing", "enable_vae_slicing")
+    _enable_vae_opt(pipe, "enable_tiling", "enable_vae_tiling")
+    return pipe
+
+
+def _load_minimax_singularity_pipeline(spec: ModelSpec, use_gpu: bool):
+    """MiniMax-H3 ref2va con el transformer_ref de Singularity V3.
+
+    Los componentes (text encoder, VAE, audio VAE, tokenizer…) y la config
+    salen de MiniMax-H3. El transformer_ref se arma con el archivo único de
+    Singularity (formato del checkpoint original de MiniMax) usando
+    `from_single_file`, que trae el conversor de diffusers.
+    """
+    import torch
+
+    ModularPipeline = _import_pipeline_class("ModularPipeline")
+    Transformer = _import_pipeline_class("MiniMaxH3Transformer3DModel")
+    dev = _device_for(use_gpu)
+    base_repo = spec.base_repo or "MiniMaxAI/MiniMax-H3"
+
+    from model_ops import local_repo_file, require_spec_weights
+
+    require_spec_weights(spec)
+    weight = next(iter(spec.allow_patterns or ()), "")
+    weight_path = local_repo_file(spec.repo, weight) if weight else ""
+    if not weight_path:
+        raise RuntimeError(
+            f"no encontré {weight or 'los pesos'} en la caché de '{spec.repo}'. "
+            "Descargalos desde el panel Tu GPU y reintentá."
+        )
+    kwargs: dict = {}
+    manager = None
+    if use_gpu:
+        manager = _hq_manager()
+        kwargs["components_manager"] = manager
+
+    logger.info(
+        "[Factory] MiniMax-H3 Singularity V3 (%s) · %s", weight, dev.describe()
+    )
+    pipe = ModularPipeline.from_pretrained(base_repo, workflow="ref2va", **kwargs)
+    pipe.load_components(workflow="ref2va", dtype=torch.bfloat16)
+    transformer = Transformer.from_single_file(
+        weight_path, config=base_repo, subfolder="transformer_ref",
+    )
+    pipe.update_components(transformer_ref=transformer)
+    if manager is not None:
+        manager.enable_auto_cpu_offload(device=dev.torch_device)
+        logger.info("[Factory] MiniMax-H3 Singularity por bloques fuera de la GPU")
     return pipe
 
 
@@ -787,8 +1014,7 @@ def _get_pipeline(spec: ModelSpec, use_gpu: bool):
     # Dos entradas pueden compartir repo con cargas distintas (14B normal y
     # 4-bit): la variante entra en la clave para no devolver el pipeline
     # equivocado.
-    variant = "gguf" if spec.base_repo and spec.allow_patterns else (
-        "4bit" if spec.quantize_4bit else "")
+    variant = _pipeline_variant(spec)
     key = (spec.pipeline, variant, spec.repo, use_gpu)
     with _LOCK:
         if key in _PIPELINES:
@@ -797,10 +1023,47 @@ def _get_pipeline(spec: ModelSpec, use_gpu: bool):
             pipe = _load_wan_gguf_pipeline(spec, use_gpu)
         elif variant == "4bit":
             pipe = _load_wan_4bit_pipeline(spec, use_gpu)
+        elif variant == "pika_flex":
+            pipe = _load_pika_h3_flex_pipeline(spec.repo or "", use_gpu, spec.dtype)
+        elif variant == "pika_lora":
+            pipe = _load_pika_lora_pipeline(spec, use_gpu)
+        elif variant == "singularity":
+            pipe = _load_minimax_singularity_pipeline(spec, use_gpu)
+        elif variant == "vace":
+            pipe = _load_wan_vace_pipeline(spec, use_gpu)
+        elif variant == "svd":
+            pipe = _load_svd_pipeline(spec.repo or "", use_gpu, spec.dtype)
         else:
             pipe = loader(spec.repo, use_gpu, spec.dtype)
         _PIPELINES[key] = pipe
         return pipe
+
+
+def _pipeline_variant(spec: ModelSpec) -> str:
+    """Carga especial según la spec (también es la variante de la caché).
+
+    El GGUF sólo cuando el repo base aporta los componentes y el transformer
+    llega en un `.gguf`; las demás entradas con repo base (LoRA de Pika,
+    Singularity V3) tienen su propio loader.
+    """
+    pipeline = (spec.pipeline or "").lower()
+    if pipeline == "pika_h3_flex":
+        return "pika_flex"
+    if pipeline == "pika_h3_lora":
+        return "pika_lora"
+    if pipeline == "minimax_h3_ref2va":
+        return "singularity"
+    if pipeline == "wan_vace":
+        return "vace"
+    if pipeline == "svd":
+        return "svd"
+    if spec.base_repo and spec.allow_patterns and any(
+        str(p).lower().endswith(".gguf") for p in spec.allow_patterns
+    ):
+        return "gguf"
+    if spec.quantize_4bit:
+        return "4bit"
+    return ""
 
 
 # ----------------------------------------------------------------------
@@ -948,14 +1211,120 @@ def _mux_video(frames, out_path: str, fps: int, report: Callable,
     report(98.0, "POSTPROCESSING")
 
 
+def _run_svd_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
+                   cancel, steps: int):
+    """Stable Video Diffusion XT: una imagen → hasta 25 cuadros de video.
+
+    SVD no es texto a video: el texto no entra al pipeline y la imagen inicial
+    es obligatoria (`reference_image` del job). El cuadro se redimensiona con
+    `height`/`width` (sin pedido: 576p apaisado, el default del modelo).
+    """
+    etiqueta = getattr(spec, "key", "") or spec.repo
+    image = _reference_image_or_none(req)
+    if image is None:
+        raise RuntimeError(
+            f"'{etiqueta}' es imagen a video y necesita una imagen de entrada; "
+            "el job no la trae."
+        )
+    tope = int(getattr(spec, "max_frames", 0) or 25)
+    tope = max(8, min(tope, 25))
+    frames = max(8, min(int(req.num_frames or tope), tope))
+    if int(getattr(req, "width", 0) or 0) > 0 and int(
+        getattr(req, "height", 0) or 0
+    ) > 0:
+        width, height = _video_dims(req, spec)
+    else:
+        height, width = 576, 1024
+    fps = min(25, max(1, int(req.fps or 7)))
+    logger.info(
+        "[Factory] SVD %s: %sx%s, %s frames, %s fps (%s pasos)",
+        etiqueta, width, height, frames, fps, steps,
+    )
+    report(0.0, "GENERATING")
+
+    marca = {"t": time.time()}
+
+    def on_step_end(_p, step_index, _t, cb_kwargs):
+        if cancel.is_set():
+            raise _CancelledError()
+        ahora = time.time()
+        logger.info("[Factory] paso %s/%s en %.1f s", step_index + 1, steps,
+                    ahora - marca["t"])
+        marca["t"] = ahora
+        report((step_index + 1) / max(1, steps) * 88.0, "GENERATING")
+        return {}
+
+    kwargs = dict(
+        image=image,
+        height=height,
+        width=width,
+        num_frames=frames,
+        num_inference_steps=steps,
+        fps=fps,
+        decode_chunk_size=8,
+        output_type="np",
+    )
+    if _accepts_step_callback(pipe):
+        kwargs["callback_on_step_end"] = on_step_end
+    if req.seed:
+        generador = device_mod.generator(req.seed)
+        if generador is not None:
+            kwargs["generator"] = generador
+    result = pipe(**kwargs)
+    video = getattr(result, "frames", None)
+    if video is None or len(video) == 0:
+        raise RuntimeError(f"{etiqueta} no devolvió frames")
+    report(90.0, "POSTPROCESSING")
+    out_name = f"{req.job_id}.mp4"
+    _mux_video(video[0], os.path.join(out_dir, out_name), fps, report)
+    return out_name
+
+
+def _reference_image_or_none(req):
+    """Imagen de referencia del job como PIL, o None si el job no la trae.
+
+    Igual que en el upscaler, los bytes pueden llegar en base64 (el job viaja
+    como JSON al proceso hijo).
+    """
+    from io import BytesIO
+
+    from PIL import Image
+
+    raw = getattr(req, "reference_image", b"") or b""
+    if isinstance(raw, str):
+        raw = base64.b64decode(raw) if raw else b""
+    if not raw:
+        return None
+    try:
+        return Image.open(BytesIO(bytes(raw))).convert("RGB")
+    except Exception as exc:  # noqa: BLE001 — imagen corrupta o formato raro
+        raise RuntimeError(
+            f"la imagen de referencia no se pudo abrir: {exc}"
+        ) from exc
+
+
+def _hq_family(spec: ModelSpec) -> str:
+    """Familia de video HQ: por pipeline declarado o, si no, por repo."""
+    pipeline = (getattr(spec, "pipeline", "") or "").lower()
+    if pipeline == "pika_h3_flex":
+        return "pika"
+    if pipeline == "pika_h3_lora":
+        return "minimax_lora"
+    if pipeline == "minimax_h3_ref2va":
+        return "minimax_ref"
+    return _video_family(getattr(spec, "repo", "") or "")
+
+
 def _run_high_quality_video(pipe, req, spec: ModelSpec, out_dir: str,
                             report: Callable, cancel, steps: int,
                             family: str):
-    """LTX-2.5 y MiniMax-H3: video con audio, llamada por familia.
+    """Video con audio de alta gama: LTX-2.5, MiniMax-H3, Pika H3 Flex y
+    Singularity V3 (MiniMax-H3 ref2va).
 
-    Las dos devuelven el sonido junto al video, pero con contratos distintos:
-    LTX-2 devuelve `(video, audio)` con `return_dict=False`; MiniMax-H3 es un
-    ModularPipeline y devuelve un dict con `videos`, `audio` y `sampling_rate`.
+    LTX-2 devuelve `(video, audio)` con `return_dict=False`. Los
+    ModularPipeline (MiniMax-H3, Pika H3 Flex y Singularity) devuelven un
+    dict con `videos`, `audio` y `sampling_rate`. MiniMax-H3/Pika no aceptan
+    pasos por llamada: el workflow trae su propio reloj.
     """
     import numpy as np
 
@@ -971,20 +1340,51 @@ def _run_high_quality_video(pipe, req, spec: ModelSpec, out_dir: str,
         etiqueta, width, height, frames, family,
     )
 
-    if family == "minimax":
-        # t2va no acepta lienzo ni pasos por llamada: el workflow trae su
-        # propio reloj (24 fps) y su resolución de referencia.
-        kwargs = dict(
-            prompt=req.prompt or "",
-            num_frames=frames,
-            output=["videos", "audio", "sampling_rate"],
-        )
+    if family in ("minimax", "minimax_lora", "minimax_ref", "pika"):
+        if family in ("minimax", "minimax_lora"):
+            # t2va no acepta lienzo ni pasos por llamada: el workflow trae su
+            # propio reloj (24 fps) y su resolución de referencia.
+            kwargs = dict(
+                prompt=req.prompt or "",
+                num_frames=frames,
+                output=["videos", "audio", "sampling_rate"],
+            )
+        elif family == "minimax_ref":
+            # ref2va: referencias ordenadas; el pedido sólo trae una imagen.
+            image = _reference_image_or_none(req)
+            if image is None:
+                raise RuntimeError(
+                    f"'{etiqueta}' es de referencias (ref2va) y necesita al "
+                    "menos una imagen de referencia; el job no la trae."
+                )
+            from diffusers.modular_pipelines.minimax_h3 import (
+                MiniMaxH3ImageReference,
+            )
+            kwargs = dict(
+                prompt=req.prompt or "",
+                references=[MiniMaxH3ImageReference(image=image)],
+                num_frames=frames,
+                output=["videos", "audio", "sampling_rate"],
+            )
+        else:
+            # Pika H3 Flex (fl2va / t2va): tamaño del job y, si hay imagen,
+            # como primer cuadro. Seis pasos fijos, sin num_inference_steps.
+            kwargs = dict(
+                prompt=req.prompt or "",
+                width=width,
+                height=height,
+                num_frames=frames,
+                output=["videos", "audio", "sampling_rate"],
+            )
+            image = _reference_image_or_none(req)
+            if image is not None:
+                kwargs["image"] = image
         if generator is not None:
             kwargs["generator"] = generator
         result = pipe(**kwargs) or {}
         video = result.get("videos")
         if video is None or len(video) == 0:
-            raise RuntimeError("MiniMax-H3 no devolvió frames")
+            raise RuntimeError(f"{etiqueta} no devolvió frames")
         frames_out = video[0]
         audio = result.get("audio")
         sample_rate = result.get("sampling_rate")
@@ -1093,11 +1493,13 @@ def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
     import imageio
     import numpy as np
 
-    family = _video_family(getattr(spec, "repo", "") or "")
-    if family in ("ltx2", "minimax"):
+    family = _hq_family(spec)
+    if family in ("ltx2", "minimax", "minimax_lora", "minimax_ref", "pika"):
         return _run_high_quality_video(
             pipe, req, spec, out_dir, report, cancel, steps, family
         )
+    if (getattr(spec, "pipeline", "") or "").lower() == "svd":
+        return _run_svd_video(pipe, req, spec, out_dir, report, cancel, steps)
 
     frames = _video_frames(req.num_frames, getattr(spec, "max_frames", 0) or 0)
     fps = max(1, int(req.fps or 16))
@@ -1148,6 +1550,18 @@ def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
         logger.info("[Factory] negative prompt por defecto de Wan")
     if negative:
         kwargs["negative_prompt"] = negative
+    if (getattr(spec, "pipeline", "") or "").lower() == "wan_vace":
+        # VACE: si el job trae imagen, se usa como referencia de sujeto.
+        image = _reference_image_or_none(req)
+        if image is not None:
+            kwargs["reference_images"] = image
+            logger.info("[Factory] Wan VACE con imagen de referencia")
+    if family == "wan" and "ti2v" in (getattr(spec, "key", "") or "").lower():
+        # Wan 2.2 TI2V: si el job trae imagen, es el primer cuadro (i2v).
+        image = _reference_image_or_none(req)
+        if image is not None:
+            kwargs["image"] = image
+            logger.info("[Factory] Wan TI2V con imagen inicial")
     if req.seed:
         # Misma seed, mismo clip: sin esto cada job arranca de otros latentes.
         generador = device_mod.generator(req.seed)
@@ -1370,6 +1784,7 @@ def active_hosts() -> list[str]:
         return [key for key, host in _HOSTS.items() if host.alive]
 
 
+# Pipelines con pesos publicados en el catálogo pero sin motor en la
 def _reject_image_to_video(spec: ModelSpec) -> None:
     """Un modelo image-to-video necesita un loader que pase la imagen inicial.
 

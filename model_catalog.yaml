@@ -17,6 +17,7 @@ models:
   # ==================================================================
   SD-1.5:
     key: "SD-1.5"
+    tasks: ["text-to-image"]
     label: "Stable Diffusion 1.5 (imagen real, ligera)"
     engine: diffusers
     repo: "stable-diffusion-v1-5/stable-diffusion-v1-5"
@@ -31,6 +32,7 @@ models:
     notes: "3060, 4060, 5050 e Intel Arc: 512 px en fp16; en iGPU Ryzen corre en CPU fp32"
   SD-Turbo:
     key: "SD-Turbo"
+    tasks: ["text-to-image"]
     label: "SD Turbo (imagen en 1-4 pasos)"
     engine: diffusers
     repo: "stabilityai/sd-turbo"
@@ -45,6 +47,7 @@ models:
     notes: "CPU/iGPU (Ryzen, Intel UHD): 512 px en 4 pasos, fp32 automático"
   SDXL-Turbo:
     key: "SDXL-Turbo"
+    tasks: ["text-to-image"]
     label: "SDXL Turbo (imagen real, 1-2 pasos)"
     engine: diffusers
     repo: "stabilityai/sdxl-turbo"
@@ -59,6 +62,7 @@ models:
     notes: "8 GB en adelante: 512 px en 2 pasos"
   SDXL-1.0:
     key: "SDXL-1.0"
+    tasks: ["text-to-image"]
     label: "Stable Diffusion XL 1.0 (imagen real, alta calidad)"
     engine: diffusers
     repo: "stabilityai/stable-diffusion-xl-base-1.0"
@@ -73,6 +77,7 @@ models:
     notes: "Necesita VRAM alta, pero excelente calidad"
   FLUX.1-schnell:
     key: "FLUX.1-schnell"
+    tasks: ["text-to-image"]
     label: "FLUX.1 schnell (imagen rápida, 4 pasos)"
     engine: diffusers
     repo: "black-forest-labs/FLUX.1-schnell"
@@ -87,6 +92,7 @@ models:
     notes: "12 GB; en 8 GB solo con NF4/offload"
   FLUX.1-dev:
     key: "FLUX.1-dev"
+    tasks: ["text-to-image"]
     label: "FLUX.1 dev (imagen HQ)"
     engine: diffusers
     repo: "black-forest-labs/FLUX.1-dev"
@@ -103,6 +109,7 @@ models:
   # ==================================================================
   LTX-Video:
     key: "LTX-Video"
+    tasks: ["text-to-video"]
     label: "LTX-Video 0.9 (video rápido 2B)"
     engine: diffusers
     repo: "Lightricks/LTX-Video"
@@ -116,6 +123,7 @@ models:
     family: "ltx"
   Wan2.1-T2V-1.3B:
     key: "Wan2.1-T2V-1.3B"
+    tasks: ["text-to-video"]
     label: "Wan 2.1 T2V 1.3B (video ligero)"
     engine: diffusers
     repo: "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
@@ -130,6 +138,7 @@ models:
     notes: "8 GB: TE 4-bit + VAE fp32 (pico medido 7,69 GB)"
   Wan2.1-T2V-14B:
     key: "Wan2.1-T2V-14B"
+    tasks: ["text-to-video"]
     label: "Wan 2.1 Video (14B High Quality)"
     engine: diffusers
     repo: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
@@ -144,6 +153,7 @@ models:
     notes: "multi-GPU u offload agresivo"
   Wan2.1-T2V-14B-4bit:
     key: "Wan2.1-T2V-14B-4bit"
+    tasks: ["text-to-video"]
     label: "Wan 2.1 Video 14B (4-bit, bajo RAM)"
     engine: diffusers
     repo: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
@@ -162,6 +172,7 @@ models:
       - "text_encoder"
   HunyuanVideo:
     key: "HunyuanVideo"
+    tasks: ["text-to-video"]
     label: "HunyuanVideo (video HQ)"
     engine: diffusers
     repo: "tencent/HunyuanVideo"
@@ -175,6 +186,7 @@ models:
     family: "hunyuan"
   CogVideoX-5B:
     key: "CogVideoX-5B"
+    tasks: ["text-to-video"]
     label: "CogVideoX 5B (video)"
     engine: diffusers
     repo: "zai-org/CogVideoX-5b"
@@ -189,6 +201,7 @@ models:
     notes: "Repo canónico (antes THUDM/CogVideoX-5b, mismo commit): ~20 GB"
   CogVideoX-5B-I2V:
     key: "CogVideoX-5B-I2V"
+    tasks: ["image-to-video"]
     label: "CogVideoX 5B I2V (imagen a video)"
     engine: diffusers
     repo: "zai-org/CogVideoX-5b-I2V"
@@ -204,6 +217,7 @@ models:
     notes: "Imagen de entrada + texto → video de 6 s a 720x480 (repo de 21,6 GB). Usa CogVideoXImageToVideoPipeline. El pedido gRPC del worker todavía no lleva la imagen inicial: se lista y se descarga, pero la generación responde con error explícito hasta que el protocolo la transporte. Licencia CogVideoX: uso comercial con condiciones."
   Wan2.2-TI2V-5B:
     key: "Wan2.2-TI2V-5B"
+    tasks: ["text-to-video", "image-to-video"]
     label: "Wan 2.2 TI2V-5B (Video, 5B params)"
     engine: diffusers
     repo: "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
@@ -218,6 +232,7 @@ models:
     notes: "Wan 2.2 TI2V 5B en diffusers (WanPipeline con transformer_2): ~32 GB de disco; en 8 GB de VRAM con offload secuencial y text encoder 4-bit"
   Wan2.2-TI2V-5B-GGUF:
     key: "Wan2.2-TI2V-5B-GGUF"
+    tasks: ["text-to-video", "image-to-video"]
     label: "Wan 2.2 TI2V-5B GGUF Q4_K_M (video, bajo VRAM)"
     engine: diffusers
     repo: "unsloth/Wan2.2-TI2V-5B-GGUF"
@@ -240,6 +255,7 @@ models:
       - "transformer/diffusion_pytorch_model*.safetensors"
   HunyuanVideo-1.5:
     key: "HunyuanVideo-1.5"
+    tasks: ["text-to-video"]
     label: "Hunyuan Video 1.5 (Video, 8.3B params)"
     engine: diffusers
     repo: "Tencent-Hunyuan/HunyuanVideo-1.5"
@@ -254,6 +270,7 @@ models:
     notes: "Alta calidad, requiere offloading para VRAM baja"
   LTX-Video-2.5:
     key: "LTX-Video-2.5"
+    tasks: ["text-to-video"]
     label: "LTX-2.5 22B (video + audio en un solo paso)"
     engine: diffusers
     repo: "Lightricks/LTX-2.5-Diffusers"
@@ -269,6 +286,7 @@ models:
     ignore_patterns: ["transformer_full/*", "transformer/*-of-00008.safetensors", "connectors/diffusion_pytorch_model.safetensors", "latent_upsampler/*", "temporal_latent_upsampler/*", "ltx-2.5-22b-distilled-lora-450-bf16.safetensors"]
   MiniMax-H3-High:
     key: "MiniMax-H3-High"
+    tasks: ["text-to-video"]
     label: "MiniMax H3 33B (video con audio)"
     engine: diffusers
     repo: "MiniMaxAI/MiniMax-H3"
@@ -282,6 +300,47 @@ models:
     family: "minimax"
     notes: "Calidad máxima (BF16 sin cuantizar): video + audio en un denoising. En VRAM baja corre por bloques desde RAM/disco: lento pero es la opción de mayor calidad. Pide ~135 GB libres y 64 GB de RAM (32 GB es el mínimo absoluto)."
     ignore_patterns: ["FL2VA/*", "Ref2VA/*", "transformer_ref/*", "assets/*", "docs/*", "scripts/*"]
+  Stable-Video-Diffusion-XT:
+    key: "Stable-Video-Diffusion-XT"
+    tasks: ["image-to-video"]
+    label: "Stable Video Diffusion XT (imagen → video)"
+    engine: diffusers
+    repo: "stabilityai/stable-video-diffusion-img2vid-xt"
+    mode: video
+    pipeline: svd
+    dtype: float16
+    steps: 25
+    guidance_scale: 0.0
+    max_side: 1024
+    max_frames: 25
+    vram_gb: 10
+    family: "svd"
+    notes: "Stable Video Diffusion XT (Stability AI, licencia de la comunidad): imagen de entrada → video de 25 cuadros (2 s a 7 fps). Usa StableVideoDiffusionPipeline con pesos fp16; el texto no condiciona el clip. Se ignora la copia fp32 y los single-file (.safetensors sueltos) para no duplicar la descarga."
+    ignore_patterns:
+      - "svd_xt.safetensors"
+      - "svd_xt_image_decoder.safetensors"
+      - "unet/diffusion_pytorch_model.safetensors"
+      - "vae/diffusion_pytorch_model.safetensors"
+      - "image_encoder/model.safetensors"
+      - "comparison.png"
+      - "output_tile.gif"
+  Wan2.1-VACE-1.3B:
+    key: "Wan2.1-VACE-1.3B"
+    tasks: ["text-to-video", "image-to-video"]
+    label: "Wan 2.1 VACE 1.3B (video, referencia)"
+    engine: diffusers
+    repo: "Wan-AI/Wan2.1-VACE-1.3B-diffusers"
+    mode: video
+    pipeline: wan_vace
+    dtype: bfloat16
+    steps: 30
+    guidance_scale: 5.0
+    max_side: 720
+    vram_gb: 8
+    family: "wan"
+    notes: "Wan 2.1 VACE 1.3B en diffusers (WanVACEPipeline, ~18 GB): texto → video de 81 cuadros; si el job trae imagen, se usa como referencia de sujeto (reference_images). El video y la máscara de control de VACE no viajan en el pedido gRPC."
+    ignore_patterns:
+      - "assets/*"
   # ==================================================================
   # UPSCALERS — pesos para aumentar resolución
   # ==================================================================
@@ -290,6 +349,7 @@ models:
   # motor sigue pendiente y se listan y descargan igual desde /admin/gpu.
   MinimaxH3-Temporal-Upscaler4x:
     key: "MinimaxH3-Temporal-Upscaler4x"
+    tasks: ["video-to-video"]
     label: "MiniMax H3 Temporal Upscaler 4x (video, latent)"
     engine: diffusers
     repo: "BobMcoy/MinimaxH3_Temporal_Upscaler4x"
@@ -306,6 +366,7 @@ models:
       - "minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors"
   SD-x4-Upscaler:
     key: "SD-x4-Upscaler"
+    tasks: ["image-to-image"]
     label: "SD x4 Upscaler (imagen, 4x)"
     engine: diffusers
     repo: "stabilityai/stable-diffusion-x4-upscaler"
@@ -323,6 +384,7 @@ models:
       - "x4-upscaler-ema.safetensors"
   SeedVR2-3B:
     key: "SeedVR2-3B"
+    tasks: ["video-to-video"]
     label: "SeedVR2 3B (restauración y upscale de video)"
     engine: diffusers
     repo: "ByteDance-Seed/SeedVR2-3B"
@@ -335,3 +397,68 @@ models:
     vram_gb: 12
     family: upscaler
     notes: "Upscaler y restaurador de video en un paso (Apache-2.0). Pesos en .pth: 13,6 GB el modelo y 1 GB el VAE. El código vive en github.com/ByteDance-Seed/SeedVR, no es un pipeline diffusers. Pendiente de motor: el modo upscale sólo corre SD-x4-Upscaler."
+  # ==================================================================
+  # VIDEO AVANZADO — MiniMax-H3 ref2va, Pika H3 Flex y su LoRA Turbo
+  # ==================================================================
+  # Corren con diffusers >= 0.43 (ModularPipeline de MiniMax-H3/Pika H3
+  # Flex + MiniMaxH3LoraLoaderMixin). Singularity V3 y la LoRA Turbo reusan
+  # los componentes de MiniMaxAI/MiniMax-H3 (base_repo).
+  Minimax-H3-Singularity-V3:
+    key: "Minimax-H3-Singularity-V3"
+    tasks: ["image-to-video"]
+    label: "MiniMax H3 Singularity V3 (ajuste ref2va)"
+    engine: diffusers
+    repo: "DataifyResearch/Minimax-h3_Singularity_V3"
+    base_repo: "MiniMaxAI/MiniMax-H3"
+    base_ignore_patterns: ["FL2VA/*", "Ref2VA/*", "transformer/*", "assets/*", "docs/*", "scripts/*"]
+    mode: video
+    pipeline: minimax_h3_ref2va
+    dtype: bfloat16
+    steps: 8
+    guidance_scale: 1.0
+    max_side: 768
+    vram_gb: 48
+    family: "minimax"
+    notes: "Ajuste de la comunidad sobre MiniMax-H3 para el flujo ref2va (imagen de referencia + texto → video con audio). Sólo trae los pesos del transformer_ref (bf16, int8 y pruned int8): usa los componentes y el transformer_ref de MiniMax-H3 como base y se baja la variante bf16. La generación toma la imagen de referencia del job (reference_image)."
+    allow_patterns:
+      - "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors"
+  Pika-H3-Flex:
+    key: "Pika-H3-Flex"
+    tasks: ["text-to-video", "image-to-video"]
+    label: "Pika H3 Flex (video con audio, 6 pasos)"
+    engine: diffusers
+    repo: "Pika-Labs/Pika-H3-Flex"
+    mode: video
+    pipeline: pika_h3_flex
+    dtype: bfloat16
+    steps: 6
+    guidance_scale: 1.0
+    max_side: 768
+    vram_gb: 48
+    family: "pika"
+    notes: "Familia de video con audio estéreo sobre MiniMax-H3, con dos adaptadores: FL2VA (texto y cuadros de inicio/fin) y Ref2VA (hasta 9 imágenes, 3 videos y 3 audios de referencia). Trae los componentes diffusers (~210 GB: transformer, transformer_ref, text_encoder, VAE y audio VAE) y los adaptadores en fl2va/ y ref2va/. El worker sirve fl2va/t2va: el adaptador fl2va en 6 pasos fijos, con la imagen del job como primer cuadro si la trae. Licencia de la comunidad MiniMax-H3."
+    ignore_patterns:
+      - "assets/*"
+      - "comfy/*"
+      - "examples/*"
+      - "licenses/*"
+      - "SHA256SUMS"
+  Pika-H3-Flex-Turbo-LoRA:
+    key: "Pika-H3-Flex-Turbo-LoRA"
+    tasks: ["text-to-video"]
+    label: "Pika H3 Flex Turbo LoRA (4 pasos)"
+    engine: diffusers
+    repo: "Pika-Labs/Pika-H3-Flex-Turbo-LoRA"
+    base_repo: "MiniMaxAI/MiniMax-H3"
+    base_ignore_patterns: ["FL2VA/*", "Ref2VA/*", "transformer_ref/*", "assets/*", "docs/*", "scripts/*"]
+    mode: video
+    pipeline: pika_h3_lora
+    dtype: bfloat16
+    steps: 4
+    guidance_scale: 1.0
+    max_side: 768
+    vram_gb: 48
+    family: "minimax"
+    notes: "LoRA de destilado few-step para MiniMax-H3: 2 pasos draft, 4 pasos rápido y 8 pasos HD, en variante fl2va y ref2va. No es un modelo suelto: el worker aplica la LoRA fl2va de 4 pasos sobre los pesos base de MiniMax-H3 (t2va) con load_lora_weights (MiniMaxH3LoraLoaderMixin)."
+    allow_patterns:
+      - "pika_h3_flex_turbo_4step_fl2va.safetensors"

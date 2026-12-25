@@ -36,6 +36,7 @@ class TestCatalog:
         for key, spec in MODEL_CATALOG.items():
             assert spec.pipeline, f"{key} sin pipeline"
             assert spec.family, f"{key} sin familia"
+            assert spec.tasks, f"{key} sin tareas"
             if spec.engine != "mock":
                 assert spec.repo, f"{key} sin repo"
 
@@ -1050,7 +1051,7 @@ class TestDevicePlacement:
 
 
 class TestHighQualityVideo:
-    """LTX-2.5 y MiniMax-H3: familias nativas de diffusers >= 0.40.
+    """LTX-2.5 y MiniMax-H3: familias nativas de diffusers >= 0.43.
 
     Son las dos únicas que devuelven video y audio juntos. La pila fijada por
     el instalador (diffusers 0.36) no trae esas clases, así que se prueba el
@@ -1069,7 +1070,7 @@ class TestHighQualityVideo:
     def test_sin_ltx2pipeline_dice_que_instalar(self, monkeypatch):
         _entorno_diffusers(monkeypatch)  # diffusers falso sin LTX2Pipeline
 
-        with pytest.raises(RuntimeError, match="diffusers>=0.40"):
+        with pytest.raises(RuntimeError, match="diffusers>=0.43"):
             diffusion_factory._load_video_pipeline(
                 "Lightricks/LTX-2.5-Diffusers", False, "bfloat16"
             )
@@ -1077,14 +1078,14 @@ class TestHighQualityVideo:
     def test_sin_modular_pipeline_dice_que_instalar(self, monkeypatch):
         _entorno_diffusers(monkeypatch)
 
-        with pytest.raises(RuntimeError, match="diffusers>=0.40"):
+        with pytest.raises(RuntimeError, match="diffusers>=0.43"):
             diffusion_factory._load_video_pipeline(
                 "MiniMaxAI/MiniMax-H3", False, "bfloat16"
             )
 
     @staticmethod
     def _con_hq(monkeypatch):
-        """Entorno falso + las clases nuevas de diffusers 0.40."""
+        """Entorno falso + las clases nuevas de diffusers 0.43."""
         estado = _entorno_diffusers(monkeypatch)
         modulo = sys.modules["diffusers"]
 
@@ -1161,6 +1162,85 @@ class TestHighQualityVideo:
         )
         base.update(cambios)
         return types.SimpleNamespace(**base)
+
+    def test_variante_y_familia_de_pika_y_singularity(self):
+        base = dict(engine="diffusers", mode="video", dtype="bfloat16")
+        pika = ModelSpec(
+            key="Pika-H3-Flex", label="pika", repo="Pika-Labs/Pika-H3-Flex",
+            pipeline="pika_h3_flex", **base,
+        )
+        lora = ModelSpec(
+            key="Pika-H3-Flex-Turbo-LoRA", label="lora",
+            repo="Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+            base_repo="MiniMaxAI/MiniMax-H3",
+            allow_patterns=("pika_h3_flex_turbo_4step_fl2va.safetensors",),
+            pipeline="pika_h3_lora", **base,
+        )
+        sing = ModelSpec(
+            key="Minimax-H3-Singularity-V3", label="sing",
+            repo="DataifyResearch/Minimax-h3_Singularity_V3",
+            base_repo="MiniMaxAI/MiniMax-H3",
+            allow_patterns=("Minimax-h3_Singularity_ref2va_v3_bf16.safetensors",),
+            pipeline="minimax_h3_ref2va", **base,
+        )
+
+        assert diffusion_factory._pipeline_variant(pika) == "pika_flex"
+        assert diffusion_factory._pipeline_variant(lora) == "pika_lora"
+        assert diffusion_factory._pipeline_variant(sing) == "singularity"
+        assert diffusion_factory._hq_family(pika) == "pika"
+        assert diffusion_factory._hq_family(lora) == "minimax_lora"
+        assert diffusion_factory._hq_family(sing) == "minimax_ref"
+
+        vace = ModelSpec(
+            key="Wan2.1-VACE-1.3B", label="vace",
+            repo="Wan-AI/Wan2.1-VACE-1.3B-diffusers",
+            pipeline="wan_vace", **base,
+        )
+        svd = ModelSpec(
+            key="Stable-Video-Diffusion-XT", label="svd",
+            repo="stabilityai/stable-video-diffusion-img2vid-xt",
+            pipeline="svd", **base,
+        )
+        assert diffusion_factory._pipeline_variant(vace) == "vace"
+        assert diffusion_factory._pipeline_variant(svd) == "svd"
+
+    def test_svd_sin_imagen_de_entrada_se_explica(self, tmp_path):
+        spec = ModelSpec(
+            key="Stable-Video-Diffusion-XT", label="svd",
+            repo="stabilityai/stable-video-diffusion-img2vid-xt",
+            engine="diffusers", mode="video", dtype="float16",
+            pipeline="svd", family="svd", max_frames=25,
+        )
+        req = self._req(num_frames=0, width=0, height=0)
+        req.reference_image = b""
+
+        with pytest.raises(RuntimeError, match="imagen de entrada"):
+            diffusion_factory._run_svd_video(
+                lambda **_k: {}, req, spec, str(tmp_path), lambda *_: None,
+                types.SimpleNamespace(is_set=lambda: False), 25,
+            )
+
+    def test_singularity_sin_imagen_de_referencia_se_explica(
+        self, tmp_path, monkeypatch
+    ):
+        def _no_mux(*_a, **_k):
+            raise AssertionError("no debería llegar a mezclar video")
+
+        monkeypatch.setattr(diffusion_factory, "_mux_video", _no_mux)
+        spec = ModelSpec(
+            key="Minimax-H3-Singularity-V3", label="sing",
+            repo="DataifyResearch/Minimax-h3_Singularity_V3",
+            engine="diffusers", mode="video", dtype="bfloat16",
+            pipeline="minimax_h3_ref2va", family="minimax",
+        )
+        req = self._req()
+        req.reference_image = b""
+
+        with pytest.raises(RuntimeError, match="imagen de referencia"):
+            diffusion_factory._run_high_quality_video(
+                lambda **_k: {}, req, spec, str(tmp_path), lambda *_: None,
+                types.SimpleNamespace(is_set=lambda: False), 8, "minimax_ref",
+            )
 
     def test_ltx2_pasa_frame_rate_y_mezcla_el_audio(self, tmp_path, monkeypatch):
         llamadas = {}

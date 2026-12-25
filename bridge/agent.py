@@ -148,6 +148,7 @@ def gpu_snapshot() -> dict:
             "steps": m["steps"],
             "vram_gb": m["vram_gb"],
             "family": m["family"],
+            "tasks": list(m.get("tasks") or ()),
             "available": available,
             "downloaded": bool(st.get("downloaded", False)),
             "downloading": bool(st.get("downloading", False)),

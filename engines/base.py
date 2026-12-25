@@ -56,6 +56,10 @@ class ModelSpec:
     # Requisitos de despliegue (catálogo dinámico / planificación)
     vram_gb: int = 8
     family: str = ""
+    # Tareas que el modelo sabe hacer, en el vocabulario del catálogo
+    # (`text-to-image`, `image-to-video`, ...). Un modelo puede tener varias
+    # (Wan 2.2 TI2V: texto → video e imagen → video).
+    tasks: tuple[str, ...] = ()
     notes: str = ""
     # Patrones glob de ficheros del repo que el motor no necesita. La descarga
     # los ignora: un repo puede traer checkpoints originales o variantes que
@@ -98,6 +102,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     # ==================================================================
     "SD-1.5": ModelSpec(
         key="SD-1.5",
+        tasks=("text-to-image",),
         label="Stable Diffusion 1.5 (imagen real, ligera)",
         engine="diffusers", repo="stable-diffusion-v1-5/stable-diffusion-v1-5",
         mode="image", pipeline="sd15",
@@ -106,6 +111,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "SD-Turbo": ModelSpec(
         key="SD-Turbo",
+        tasks=("text-to-image",),
         label="SD Turbo (imagen en 1-4 pasos)",
         engine="diffusers", repo="stabilityai/sd-turbo",
         mode="image", pipeline="sd15", dtype="float16",
@@ -114,6 +120,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "SDXL-Turbo": ModelSpec(
         key="SDXL-Turbo",
+        tasks=("text-to-image",),
         label="SDXL Turbo (imagen real, 1-2 pasos)",
         engine="diffusers", repo="stabilityai/sdxl-turbo",
         mode="image", pipeline="sdxl", dtype="float16",
@@ -122,6 +129,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "SDXL-1.0": ModelSpec(
         key="SDXL-1.0",
+        tasks=("text-to-image",),
         label="Stable Diffusion XL 1.0 (imagen real, alta calidad)",
         engine="diffusers", repo="stabilityai/stable-diffusion-xl-base-1.0",
         mode="image", pipeline="sdxl",
@@ -130,6 +138,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "FLUX.1-schnell": ModelSpec(
         key="FLUX.1-schnell",
+        tasks=("text-to-image",),
         label="FLUX.1 schnell (imagen rápida, 4 pasos)",
         engine="diffusers", repo="black-forest-labs/FLUX.1-schnell",
         mode="image", pipeline="flux", dtype="bfloat16",
@@ -138,6 +147,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "FLUX.1-dev": ModelSpec(
         key="FLUX.1-dev",
+        tasks=("text-to-image",),
         label="FLUX.1 dev (imagen HQ)",
         engine="diffusers", repo="black-forest-labs/FLUX.1-dev",
         mode="image", pipeline="flux", dtype="bfloat16",
@@ -149,6 +159,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     # ==================================================================
     "LTX-Video": ModelSpec(
         key="LTX-Video",
+        tasks=("text-to-video",),
         label="LTX-Video 0.9 (video rápido 2B)",
         engine="diffusers", repo="Lightricks/LTX-Video",
         mode="video", pipeline="ltx", dtype="bfloat16",
@@ -156,6 +167,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "Wan2.1-T2V-1.3B": ModelSpec(
         key="Wan2.1-T2V-1.3B",
+        tasks=("text-to-video",),
         label="Wan 2.1 T2V 1.3B (video ligero)",
         engine="diffusers", repo="Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
         mode="video", pipeline="wan", dtype="float16",
@@ -166,6 +178,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "Wan2.1-T2V-14B": ModelSpec(
         key="Wan2.1-T2V-14B",
+        tasks=("text-to-video",),
         label="Wan 2.1 Video (14B High Quality)",
         engine="diffusers", repo="Wan-AI/Wan2.1-T2V-14B-Diffusers",
         mode="video", pipeline="wan", dtype="bfloat16",
@@ -174,6 +187,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "Wan2.1-T2V-14B-4bit": ModelSpec(
         key="Wan2.1-T2V-14B-4bit",
+        tasks=("text-to-video",),
         label="Wan 2.1 Video 14B (4-bit, bajo RAM)",
         engine="diffusers", repo="Wan-AI/Wan2.1-T2V-14B-Diffusers",
         mode="video", pipeline="wan", dtype="bfloat16",
@@ -188,6 +202,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "HunyuanVideo": ModelSpec(
         key="HunyuanVideo",
+        tasks=("text-to-video",),
         label="HunyuanVideo (video HQ)",
         engine="diffusers", repo="tencent/HunyuanVideo",
         mode="video", pipeline="hunyuan", dtype="bfloat16",
@@ -195,6 +210,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "CogVideoX-5B": ModelSpec(
         key="CogVideoX-5B",
+        tasks=("text-to-video",),
         label="CogVideoX 5B (video)",
         engine="diffusers", repo="zai-org/CogVideoX-5b",
         mode="video", pipeline="cogvideo", dtype="bfloat16",
@@ -203,6 +219,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "CogVideoX-5B-I2V": ModelSpec(
         key="CogVideoX-5B-I2V",
+        tasks=("image-to-video",),
         label="CogVideoX 5B I2V (imagen a video)",
         engine="diffusers", repo="zai-org/CogVideoX-5b-I2V",
         mode="video", pipeline="i2v", dtype="bfloat16",
@@ -217,6 +234,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "Wan2.2-TI2V-5B": ModelSpec(
         key="Wan2.2-TI2V-5B",
+        tasks=("text-to-video", "image-to-video",),
         label="Wan 2.2 TI2V-5B (Video, 5B params)",
         engine="diffusers", repo="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
         mode="video", pipeline="t2v", dtype="bfloat16",
@@ -227,6 +245,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "Wan2.2-TI2V-5B-GGUF": ModelSpec(
         key="Wan2.2-TI2V-5B-GGUF",
+        tasks=("text-to-video", "image-to-video",),
         label="Wan 2.2 TI2V-5B GGUF Q4_K_M (video, bajo VRAM)",
         engine="diffusers", repo="unsloth/Wan2.2-TI2V-5B-GGUF",
         mode="video", pipeline="t2v", dtype="bfloat16",
@@ -248,6 +267,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "HunyuanVideo-1.5": ModelSpec(
         key="HunyuanVideo-1.5",
+        tasks=("text-to-video",),
         label="Hunyuan Video 1.5 (Video, 8.3B params)",
         engine="diffusers", repo="Tencent-Hunyuan/HunyuanVideo-1.5",
         mode="video", pipeline="t2v", dtype="bfloat16",
@@ -262,6 +282,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     # ModularPipeline) desde diffusers 0.40.
     "LTX-Video-2.5": ModelSpec(
         key="LTX-Video-2.5",
+        tasks=("text-to-video",),
         label="LTX-2.5 22B (video + audio en un solo paso)",
         engine="diffusers", repo="Lightricks/LTX-2.5-Diffusers",
         mode="video", pipeline="ltx2", dtype="bfloat16",
@@ -284,6 +305,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "MiniMax-H3-High": ModelSpec(
         key="MiniMax-H3-High",
+        tasks=("text-to-video",),
         label="MiniMax H3 33B (video con audio)",
         engine="diffusers", repo="MiniMaxAI/MiniMax-H3",
         mode="video", pipeline="minimax_h3", dtype="bfloat16",
@@ -306,6 +328,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     # motor sigue pendiente y se listan y descargan igual desde /admin/gpu.
     "MinimaxH3-Temporal-Upscaler4x": ModelSpec(
         key="MinimaxH3-Temporal-Upscaler4x",
+        tasks=("video-to-video",),
         label="MiniMax H3 Temporal Upscaler 4x (video, latent)",
         engine="diffusers", repo="BobMcoy/MinimaxH3_Temporal_Upscaler4x",
         mode="upscale", pipeline="minimax_h3_upscale", dtype="bfloat16",
@@ -322,6 +345,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "SD-x4-Upscaler": ModelSpec(
         key="SD-x4-Upscaler",
+        tasks=("image-to-image",),
         label="SD x4 Upscaler (imagen, 4x)",
         engine="diffusers", repo="stabilityai/stable-diffusion-x4-upscaler",
         mode="upscale", pipeline="sd_x4_upscale", dtype="float16",
@@ -335,6 +359,7 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
     ),
     "SeedVR2-3B": ModelSpec(
         key="SeedVR2-3B",
+        tasks=("video-to-video",),
         label="SeedVR2 3B (restauración y upscale de video)",
         engine="diffusers", repo="ByteDance-Seed/SeedVR2-3B",
         mode="upscale", pipeline="seedvr2", dtype="bfloat16",
@@ -345,6 +370,109 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
                "vive en github.com/ByteDance-Seed/SeedVR, no es un pipeline "
                "diffusers. Pendiente de motor: el modo upscale sólo corre "
                "SD-x4-Upscaler.").strip(),
+    ),
+
+    # ==================================================================
+    # VIDEO AVANZADO — MiniMax-H3 ref2va, Pika H3 Flex y su LoRA Turbo
+    # ==================================================================
+    # Corren con diffusers >= 0.43 (ModularPipeline de MiniMax-H3/Pika H3
+    # Flex + MiniMaxH3LoraLoaderMixin). Singularity V3 y la LoRA Turbo reusan
+    # los componentes de MiniMaxAI/MiniMax-H3 (base_repo).
+    "Minimax-H3-Singularity-V3": ModelSpec(
+        key="Minimax-H3-Singularity-V3",
+        tasks=("image-to-video",),
+        label="MiniMax H3 Singularity V3 (ajuste ref2va)",
+        engine="diffusers", repo="DataifyResearch/Minimax-h3_Singularity_V3",
+        base_repo="MiniMaxAI/MiniMax-H3",
+        base_ignore_patterns=("FL2VA/*", "Ref2VA/*", "transformer/*",
+                              "assets/*", "docs/*", "scripts/*"),
+        mode="video", pipeline="minimax_h3_ref2va", dtype="bfloat16",
+        steps=8, guidance_scale=1.0, max_side=768, vram_gb=48,
+        family="minimax",
+        notes=("Ajuste de la comunidad sobre MiniMax-H3 para el flujo "
+               "ref2va (imagen de referencia + texto → video con audio). "
+               "Sólo trae los pesos del transformer_ref (bf16, int8 y "
+               "pruned int8): usa los componentes y el transformer_ref de "
+               "MiniMax-H3 como base y se baja la variante bf16. La "
+               "generación toma la imagen de referencia del job "
+               "(reference_image).").strip(),
+        allow_patterns=(
+            "Minimax-h3_Singularity_ref2va_v3_bf16.safetensors",
+        ),
+    ),
+    "Pika-H3-Flex": ModelSpec(
+        key="Pika-H3-Flex",
+        tasks=("text-to-video", "image-to-video",),
+        label="Pika H3 Flex (video con audio, 6 pasos)",
+        engine="diffusers", repo="Pika-Labs/Pika-H3-Flex",
+        mode="video", pipeline="pika_h3_flex", dtype="bfloat16",
+        steps=6, guidance_scale=1.0, max_side=768, vram_gb=48,
+        family="pika",
+        notes=("Familia de video con audio estéreo sobre MiniMax-H3, con dos "
+               "adaptadores: FL2VA (texto y cuadros de inicio/fin) y Ref2VA "
+               "(hasta 9 imágenes, 3 videos y 3 audios de referencia). Trae "
+               "los componentes diffusers (~210 GB: transformer, "
+               "transformer_ref, text_encoder, VAE y audio VAE) y los "
+               "adaptadores en fl2va/ y ref2va/. El worker sirve fl2va/t2va: "
+               "el adaptador fl2va en 6 pasos fijos, con la imagen del job "
+               "como primer cuadro si la trae. Licencia de la comunidad "
+               "MiniMax-H3.").strip(),
+        ignore_patterns=("assets/*", "comfy/*", "examples/*",
+                         "licenses/*", "SHA256SUMS"),
+    ),
+    "Pika-H3-Flex-Turbo-LoRA": ModelSpec(
+        key="Pika-H3-Flex-Turbo-LoRA",
+        tasks=("text-to-video",),
+        label="Pika H3 Flex Turbo LoRA (4 pasos)",
+        engine="diffusers", repo="Pika-Labs/Pika-H3-Flex-Turbo-LoRA",
+        base_repo="MiniMaxAI/MiniMax-H3",
+        base_ignore_patterns=("FL2VA/*", "Ref2VA/*", "transformer_ref/*",
+                              "assets/*", "docs/*", "scripts/*"),
+        mode="video", pipeline="pika_h3_lora", dtype="bfloat16",
+        steps=4, guidance_scale=1.0, max_side=768, vram_gb=48,
+        family="minimax",
+        notes=("LoRA de destilado few-step para MiniMax-H3: 2 pasos draft, "
+               "4 pasos rápido y 8 pasos HD, en variante fl2va y ref2va. No "
+               "es un modelo suelto: el worker aplica la LoRA fl2va de 4 "
+               "pasos sobre los pesos base de MiniMax-H3 (t2va) con "
+               "load_lora_weights (MiniMaxH3LoraLoaderMixin).").strip(),
+        allow_patterns=("pika_h3_flex_turbo_4step_fl2va.safetensors",),
+    ),
+    "Stable-Video-Diffusion-XT": ModelSpec(
+        key="Stable-Video-Diffusion-XT",
+        tasks=("image-to-video",),
+        label="Stable Video Diffusion XT (imagen → video)",
+        engine="diffusers",
+        repo="stabilityai/stable-video-diffusion-img2vid-xt",
+        mode="video", pipeline="svd", dtype="float16",
+        steps=25, guidance_scale=0.0, max_side=1024, max_frames=25,
+        vram_gb=10, family="svd",
+        notes=("Stable Video Diffusion XT (Stability AI, licencia de la "
+               "comunidad): imagen de entrada → video de 25 cuadros (2 s a "
+               "7 fps). Usa StableVideoDiffusionPipeline con pesos fp16; el "
+               "texto no condiciona el clip. Se ignora la copia fp32 y los "
+               "single-file (.safetensors sueltos) para no duplicar la "
+               "descarga.").strip(),
+        ignore_patterns=("svd_xt.safetensors", "svd_xt_image_decoder.safetensors",
+                         "unet/diffusion_pytorch_model.safetensors",
+                         "vae/diffusion_pytorch_model.safetensors",
+                         "image_encoder/model.safetensors",
+                         "comparison.png", "output_tile.gif"),
+    ),
+    "Wan2.1-VACE-1.3B": ModelSpec(
+        key="Wan2.1-VACE-1.3B",
+        tasks=("text-to-video", "image-to-video",),
+        label="Wan 2.1 VACE 1.3B (video, referencia)",
+        engine="diffusers", repo="Wan-AI/Wan2.1-VACE-1.3B-diffusers",
+        mode="video", pipeline="wan_vace", dtype="bfloat16",
+        steps=30, guidance_scale=5.0, max_side=720, vram_gb=8,
+        family="wan",
+        notes=("Wan 2.1 VACE 1.3B en diffusers (WanVACEPipeline, ~18 GB): "
+               "texto → video de 81 cuadros; si el job trae imagen, se usa "
+               "como referencia de sujeto (reference_images). El video y la "
+               "máscara de control de VACE no viajan en el pedido gRPC."
+               ).strip(),
+        ignore_patterns=("assets/*",),
     ),
 }
 
@@ -361,8 +489,8 @@ CATALOG_ENV = "BM_MODEL_CATALOG"
 _SPEC_FIELDS = (
     "label", "engine", "repo", "mode", "pipeline", "dtype", "steps",
     "guidance_scale", "max_side", "max_frames", "vram_gb", "family", "notes",
-    "ignore_patterns", "base_repo", "base_ignore_patterns", "allow_patterns",
-    "quantize_4bit",
+    "tasks", "ignore_patterns", "base_repo", "base_ignore_patterns",
+    "allow_patterns", "quantize_4bit",
 )
 _ENGINES = ("diffusers", "v1_bridge", "mock")
 
@@ -392,7 +520,7 @@ def _spec_from_entry(key: str, raw: object) -> ModelSpec:
         )
     kwargs = {f: raw[f] for f in _SPEC_FIELDS if raw.get(f) is not None}
     for field_name in ("ignore_patterns", "base_ignore_patterns",
-                       "allow_patterns", "quantize_4bit"):
+                       "allow_patterns", "quantize_4bit", "tasks"):
         if field_name in kwargs:
             # YAML trae una lista; ModelSpec declara una tupla (asdict iguala).
             kwargs[field_name] = tuple(kwargs[field_name] or ())

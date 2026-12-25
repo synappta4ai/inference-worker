@@ -56,6 +56,7 @@ def list_models() -> list[dict]:
             "dtype": spec.dtype,
             "pipeline": spec.pipeline,
             "vram_gb": spec.vram_gb,
+            "tasks": list(spec.tasks),
             "notes": spec.notes,
         }
         for spec in MODEL_CATALOG.values()

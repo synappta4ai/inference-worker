@@ -18,14 +18,22 @@ grpcio-tools==1.86.1
 protobuf>=5.29.3
 
 # IA core
-diffusers==0.36.0
+# diffusers 0.43: ModularPipeline de MiniMax-H3 y de Pika H3 Flex
+# (PikaH3FlexBlocks) + MiniMaxH3LoraLoaderMixin para la LoRA Turbo.
+diffusers==0.43.0
 # Carga de transformers cuantizados GGUF (Wan2.2-TI2V-5B-GGUF).
 gguf==0.19.0
-transformers==4.57.6
-# 0.x obligatorio: huggingface_hub 2.x cambia el layout de la caché y mueve
-# utilidades privadas que model_ops usa para cancelar descargas Xet.
-huggingface-hub==0.36.2
-tokenizers==0.22.2
+# transformers 5.x lo pide diffusers 0.43 para los text encoders de estos
+# pipelines (Qwen3VL); exige hub >= 2.4 y tokenizers 0.23.x.
+transformers==5.27.1
+# 2.x es el rango que aceptan diffusers 0.43 (>=1.32,<3) y transformers
+# 5.27 (>=2.4,<3). model_ops sigue usando snapshot_download/HF_HUB_CACHE y
+# la cancelación Xet (utils._xet.abort_xet_session, con fallback si falta).
+huggingface-hub==2.8.0
+# 0.23.3: primera 0.23.x que acepta huggingface-hub 2.x (<3.0).
+tokenizers==0.23.3
+# LoRAs de MiniMax-H3 (Pika H3 Flex Turbo, Singularity) y offload por capas.
+peft==0.22.0
 accelerate==1.16.0
 # 4-bit del text encoder de Wan en GPU: wheels oficiales de Windows y Linux.
 bitsandbytes==0.50.2 ; (platform_system == "Linux" and platform_machine == "x86_64") or platform_system == "Windows"
