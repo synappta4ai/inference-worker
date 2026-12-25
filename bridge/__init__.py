@@ -84,4 +84,4 @@ Piezas:
 # 0.2.31: el video respeta el tamaño pedido (antes 480p se generaba a 704p).
 # 0.2.32: el instalador de Windows lleva la versión en el nombre
 # (SynaptaWorker-Setup-0.2.32.exe).
-BRIDGE_VERSION = "0.2.32"
+BRIDGE_VERSION = "0.2.33"
