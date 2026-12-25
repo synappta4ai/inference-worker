@@ -215,14 +215,21 @@ class BridgeClient:
         return job if job.task_id else None
 
     def report(self, task_id: str, status: str, progress: float,
-               stream_status: str = "", error_message: str = "") -> None:
-        """Progreso o estado terminal (failed/cancelled)."""
+               stream_status: str = "", error_message: str = "",
+               current_step: int = 0, total_steps: int = 0) -> None:
+        """Progreso o estado terminal (failed/cancelled).
+
+        current_step/total_steps: si el back es viejo los ignora; el front los
+        usa para mostrar "Paso N de X pasos" durante el denoising.
+        """
         self._request("POST", "/api/v1/internal/workers/report", {
             "task_id": task_id,
             "status": status,
             "progress": round(float(progress), 2),
             "stream_status": stream_status,
             "error_message": error_message,
+            "current_step": max(0, int(current_step or 0)),
+            "total_steps": max(0, int(total_steps or 0)),
         })
 
     def upload_artifact(self, task_id: str, file_path: str) -> str:

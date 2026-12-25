@@ -654,8 +654,12 @@ class Agent:
                 if event.status in ("FAILED", "CANCELLED"):
                     self._fail(job, event.status, event.error_message)
                     return
+                # Los pasos viajan al back para que la pantalla de carga
+                # muestre "Paso N de X pasos" (el evento ya los trae).
                 self._safe_report(job.task_id, "running", event.percentage,
-                                  stream_status=event.status)
+                                  stream_status=event.status,
+                                  current_step=event.current_step,
+                                  total_steps=event.total_steps)
         except grpc.RpcError as exc:
             # El stream local murió (worker se reinició a mitad de job):
             # el back lo reconcila por heartbeat; acá solo registramos.
@@ -694,11 +698,13 @@ class Agent:
         logger.info("[bridge] job %s terminó %s: %s", job.task_id, status, message)
 
     def _safe_report(self, task_id: str, status: str, progress: float,
-                     stream_status: str = "", error: str = "") -> None:
+                     stream_status: str = "", error: str = "",
+                     current_step: int = 0, total_steps: int = 0) -> None:
         """Report best-effort: un reporte perdido no mata el job (el próximo
         heartbeat del back ya ve el progress por el claim)."""
         try:
-            self.client.report(task_id, status, progress, stream_status, error)
+            self.client.report(task_id, status, progress, stream_status, error,
+                               current_step=current_step, total_steps=total_steps)
         except BridgeError as exc:
             logger.warning("[bridge] reporte de %s falló: %s", task_id, exc)
 

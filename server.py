@@ -55,7 +55,6 @@ class InferenceServicer(inference_pb2_grpc.InferenceServiceServicer):
         if not request.job_id:
             request.job_id = f"job_{uuid.uuid4().hex[:12]}"
         job_id = request.job_id
-        steps = max(1, request.steps or 20)
         cancel_event = asyncio.Event()
         self._active[job_id] = cancel_event
         self._cancel_done[job_id] = False
@@ -71,12 +70,22 @@ class InferenceServicer(inference_pb2_grpc.InferenceServiceServicer):
         spec = resolve(request.model_name, request.mode)
         logger.info("[GenerateMedia] Motor=%s repo=%s", spec.engine, spec.repo or "-")
 
+        # El motor corre los pasos de la spec cuando el pedido no los trae
+        # (mismo clamp que la factoría): así el paso N coincide con el real y
+        # la pantalla de carga puede mostrar "Paso N de X pasos".
+        steps = max(1, min(int(request.steps or spec.steps), 60))
+        # Escala del porcentaje durante el denoising: la factoría reporta
+        # (paso/pasos)*88 y el mock (paso/pasos)*95.
+        step_scale = 95.0 if spec.engine == "mock" else 88.0
+
         def to_response(pct: float, status: str, out: str, err: str):
             if status in ("CANCELLED", "FAILED"):
                 self._cancel_done[job_id] = status == "CANCELLED"
             if status == "GENERATING":
-                # El mock emite (step/steps)*95; el motor real (step/steps)*90.
-                gen_step = max(1, round(pct * steps / 95.0))
+                gen_step = max(1, min(steps, round(pct / step_scale * steps)))
+            elif status == "POSTPROCESSING":
+                # El denoising ya terminó: todos los pasos hechos.
+                gen_step = steps
             else:
                 gen_step = steps if pct >= 100 else 0
             return inference_pb2.GenerationProgressResponse(
