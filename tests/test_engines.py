@@ -845,6 +845,38 @@ class TestVideoQuality:
         assert frames == esperado
         assert frames % 4 == 1
 
+    @pytest.mark.parametrize(
+        ("pedido", "tope", "esperado"),
+        [(80, 49, 49), (33, 49, 33), (80, 0, 81), (80, 257, 81)],
+    )
+    def test_el_tope_de_frames_del_modelo_recorta_el_clip(
+        self, pedido, tope, esperado
+    ):
+        # Wan GGUF declara max_frames=49: un pedido de 5 s (80 frames a 16 fps)
+        # sale de 3 s en vez de tardar horas.
+        frames = diffusion_factory._video_frames(pedido, tope)
+
+        assert frames == esperado
+        assert frames % 4 == 1
+
+    def test_run_video_aplica_el_tope_de_frames_del_modelo(self, tmp_path):
+        pipe = self._Pipe()
+        req = types.SimpleNamespace(
+            job_id="tope", prompt="un gato astronauta", num_frames=80, fps=16,
+            seed=0, negative_prompt="", width=480, height=832,
+        )
+        spec = types.SimpleNamespace(
+            guidance_scale=5.0, max_side=480, repo="unsloth/Wan2.2-TI2V-5B-GGUF",
+            key="Wan2.2-TI2V-5B-GGUF", max_frames=49,
+        )
+
+        diffusion_factory._run_video(
+            pipe, req, spec, str(tmp_path), lambda *a, **k: None,
+            cancel=types.SimpleNamespace(is_set=lambda: False), steps=2,
+        )
+
+        assert pipe.kwargs["num_frames"] == 49
+
     def test_wan_recibe_su_negative_prompt_por_defecto(self, tmp_path):
         kwargs = self._correr(
             tmp_path, "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"

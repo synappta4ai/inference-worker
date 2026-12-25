@@ -107,6 +107,9 @@ message MediaGenerationRequest {
   float cfg_scale = 11;
   int64 seed = 12;
   repeated LoraConfig loras = 13;
+  // Imagen de entrada del job (PNG/JPEG): el upscaler la agranda. Vacía en
+  // los modelos de texto a imagen o de texto a video.
+  bytes reference_image = 14;
 }
 
 message LoraConfig {

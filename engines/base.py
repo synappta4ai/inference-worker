@@ -49,6 +49,10 @@ class ModelSpec:
     steps: int = 20
     guidance_scale: float = 7.5
     max_side: int = 512
+    # Tope de frames por clip (0 = sin tope). El costo de Wan crece con los
+    # frames: un modelo que corre con offload en 8 GB de VRAM necesita un
+    # clip más corto para no tardar horas.
+    max_frames: int = 0
     # Requisitos de despliegue (catálogo dinámico / planificación)
     vram_gb: int = 8
     family: str = ""
@@ -197,6 +201,20 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         steps=6, guidance_scale=6.0, max_side=720, vram_gb=16, family="cogvideo",
         notes="Repo canónico (antes THUDM/CogVideoX-5b, mismo commit): ~20 GB",
     ),
+    "CogVideoX-5B-I2V": ModelSpec(
+        key="CogVideoX-5B-I2V",
+        label="CogVideoX 5B I2V (imagen a video)",
+        engine="diffusers", repo="zai-org/CogVideoX-5b-I2V",
+        mode="video", pipeline="i2v", dtype="bfloat16",
+        steps=20, guidance_scale=6.0, max_side=720, max_frames=49, vram_gb=18,
+        family="cogvideo",
+        notes=("Imagen de entrada + texto → video de 6 s a 720x480 (repo de "
+               "21,6 GB). Usa CogVideoXImageToVideoPipeline. El pedido gRPC "
+               "del worker todavía no lleva la imagen inicial: se lista y se "
+               "descarga, pero la generación responde con error explícito "
+               "hasta que el protocolo la transporte. Licencia CogVideoX: uso "
+               "comercial con condiciones.").strip(),
+    ),
     "Wan2.2-TI2V-5B": ModelSpec(
         key="Wan2.2-TI2V-5B",
         label="Wan 2.2 TI2V-5B (Video, 5B params)",
@@ -212,7 +230,10 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         label="Wan 2.2 TI2V-5B GGUF Q4_K_M (video, bajo VRAM)",
         engine="diffusers", repo="unsloth/Wan2.2-TI2V-5B-GGUF",
         mode="video", pipeline="t2v", dtype="bfloat16",
-        steps=16, guidance_scale=6.0, max_side=720, vram_gb=6, family="wan2",
+        # 10 pasos y 49 frames (3 s a 16 fps): con 16 pasos y 81 frames el
+        # clip de 5 s tardaba ~3,7 h en la RTX 5070 de 8 GB.
+        steps=10, guidance_scale=6.0, max_side=720, max_frames=49, vram_gb=6,
+        family="wan2",
         notes=("Transformer GGUF Q4_K_M (3,2 GB) + componentes de "
                "Wan-AI/Wan2.2-TI2V-5B-Diffusers (~13 GB): pensado para 8 GB "
                "de VRAM con offload secuencial y text encoder 4-bit. "
@@ -276,6 +297,55 @@ BUILTIN_CATALOG: dict[str, ModelSpec] = {
         ignore_patterns=("FL2VA/*", "Ref2VA/*", "transformer_ref/*",
                          "assets/*", "docs/*", "scripts/*"),
     ),
+
+    # ==================================================================
+    # UPSCALERS — pesos para aumentar resolución
+    # ==================================================================
+    # El modo `upscale` corre SD-x4-Upscaler (StableDiffusionUpscalePipeline) con
+    # la imagen de referencia del job. Las otras dos entradas son sólo pesos: su
+    # motor sigue pendiente y se listan y descargan igual desde /admin/gpu.
+    "MinimaxH3-Temporal-Upscaler4x": ModelSpec(
+        key="MinimaxH3-Temporal-Upscaler4x",
+        label="MiniMax H3 Temporal Upscaler 4x (video, latent)",
+        engine="diffusers", repo="BobMcoy/MinimaxH3_Temporal_Upscaler4x",
+        mode="upscale", pipeline="minimax_h3_upscale", dtype="bfloat16",
+        steps=1, guidance_scale=0.0, max_side=1088, vram_gb=8,
+        family="upscaler",
+        notes=("Latent temporal upscaler 4x para el pipeline MiniMax H3: usa "
+               "los pesos de MiniMax-H3-High (~135 GB) como base. El repo "
+               "(2,8 GB) trae cuatro variantes; se baja la v3 desmear bf16 "
+               "(693 MB). Licencia CC-BY-NC-4.0: no permite uso comercial. "
+               "Pendiente de motor: el modo upscale sólo corre SD-x4-Upscaler.").strip(),
+        allow_patterns=(
+            "minimax_h3_temporal_upscaler_4x_desmear_v3_bf16.safetensors",
+        ),
+    ),
+    "SD-x4-Upscaler": ModelSpec(
+        key="SD-x4-Upscaler",
+        label="SD x4 Upscaler (imagen, 4x)",
+        engine="diffusers", repo="stabilityai/stable-diffusion-x4-upscaler",
+        mode="upscale", pipeline="sd_x4_upscale", dtype="float16",
+        steps=1, guidance_scale=0.0, max_side=512, vram_gb=10,
+        family="upscaler",
+        notes=("StableDiffusionUpscalePipeline: sube 4x la imagen de "
+               "referencia del job (mode \"upscale\" en la factoría). Se bajan "
+               "sólo los componentes diffusers; los dos checkpoints sueltos de "
+               "la raíz (3,5 GB cada uno) se ignoran. Licencia openrail++.").strip(),
+        ignore_patterns=("*.ckpt", "x4-upscaler-ema.safetensors"),
+    ),
+    "SeedVR2-3B": ModelSpec(
+        key="SeedVR2-3B",
+        label="SeedVR2 3B (restauración y upscale de video)",
+        engine="diffusers", repo="ByteDance-Seed/SeedVR2-3B",
+        mode="upscale", pipeline="seedvr2", dtype="bfloat16",
+        steps=1, guidance_scale=0.0, max_side=1280, vram_gb=12,
+        family="upscaler",
+        notes=("Upscaler y restaurador de video en un paso (Apache-2.0). "
+               "Pesos en .pth: 13,6 GB el modelo y 1 GB el VAE. El código "
+               "vive en github.com/ByteDance-Seed/SeedVR, no es un pipeline "
+               "diffusers. Pendiente de motor: el modo upscale sólo corre "
+               "SD-x4-Upscaler.").strip(),
+    ),
 }
 
 
@@ -290,7 +360,7 @@ CATALOG_ENV = "BM_MODEL_CATALOG"
 # Campos declarativos del YAML. `null` / ausente = default del ModelSpec.
 _SPEC_FIELDS = (
     "label", "engine", "repo", "mode", "pipeline", "dtype", "steps",
-    "guidance_scale", "max_side", "vram_gb", "family", "notes",
+    "guidance_scale", "max_side", "max_frames", "vram_gb", "family", "notes",
     "ignore_patterns", "base_repo", "base_ignore_patterns", "allow_patterns",
     "quantize_4bit",
 )

@@ -41,7 +41,7 @@ import device as device_mod
 
 # Campos del proto que usan los runners de la factoría.
 _FIELDS = ("job_id", "prompt", "negative_prompt", "width", "height",
-           "num_frames", "fps", "seed")
+           "num_frames", "fps", "seed", "reference_image")
 
 _USE_GPU = False
 
@@ -104,7 +104,9 @@ def _build_request(job: dict) -> SimpleNamespace:
     raw = job.get("request") or {}
     values = {}
     for field in _FIELDS:
-        default = "" if field in ("job_id", "prompt", "negative_prompt") else 0
+        default = "" if field in (
+            "job_id", "prompt", "negative_prompt", "reference_image"
+        ) else 0
         values[field] = raw.get(field, default)
     return SimpleNamespace(**values)
 
@@ -156,6 +158,10 @@ def _run_job(factory, spec, job: dict, cancel: threading.Event) -> None:
 
         if spec.mode == "video":
             out_name = factory._run_video(
+                pipe, req, spec, out_dir, report, cancel, steps
+            )
+        elif spec.mode == "upscale":
+            out_name = factory._run_upscale(
                 pipe, req, spec, out_dir, report, cancel, steps
             )
         else:

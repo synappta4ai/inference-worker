@@ -12,6 +12,7 @@ carga cacheada, el loop de progreso real, la cancelación y el guardado.
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import gc
 import inspect
@@ -712,9 +713,31 @@ def _load_wan_4bit_pipeline(spec: ModelSpec, use_gpu: bool):
     return pipe
 
 
+def _load_upscale_pipeline(repo: str, use_gpu: bool, dtype_str: str):
+    """Carga un pipeline de upscaling (SD x4) sobre una imagen ya generada."""
+    import torch
+    from diffusers import StableDiffusionUpscalePipeline
+
+    from model_ops import require_weights
+
+    dev = _device_for(use_gpu)
+    dtype = getattr(torch, device_mod.dtype_name(dtype_str, dev))
+    logger.info("[Factory] upscaler %s · %s", repo, dev.describe())
+    require_weights(repo)
+    pipe = StableDiffusionUpscalePipeline.from_pretrained(repo, torch_dtype=dtype)
+    if use_gpu:
+        _enable_offload(pipe, dev)
+    else:
+        pipe.enable_attention_slicing()
+        _enable_vae_opt(pipe, "enable_slicing", "enable_vae_slicing")
+    _enable_vae_opt(pipe, "enable_tiling", "enable_vae_tiling")
+    return pipe
+
+
 LOADERS = {
     "image": _load_image_pipeline,
     "video": _load_video_pipeline,
+    "upscale": _load_upscale_pipeline,
 }
 
 
@@ -759,6 +782,7 @@ def _get_pipeline(spec: ModelSpec, use_gpu: bool):
     # dejar que reviente el dict. Se valida antes de la caché para que el error
     # no dependa de si el pipeline ya estaba cargado.
     _validate_mode(spec)
+    _reject_image_to_video(spec)
     loader = LOADERS[spec.mode]
     # Dos entradas pueden compartir repo con cargas distintas (14B normal y
     # 4-bit): la variante entra en la clave para no devolver el pipeline
@@ -842,15 +866,19 @@ _WAN_NEGATIVE_PROMPT = (
 )
 
 
-def _video_frames(value) -> int:
+def _video_frames(value, cap: int = 0) -> int:
     """`num_frames` en 4k+1, como espera el VAE temporal de Wan.
 
     Comprime el tiempo 4:1 y agrega el frame inicial: con 80 (múltiplo de 16
     "redondo") el último grupo de latentes queda incompleto y se decodifican
-    frames de relleno. 257 es el máximo que banca el modelo.
+    frames de relleno. 257 es el máximo que banca el modelo. `cap` es el tope
+    por modelo (`spec.max_frames`): en 8 GB un clip largo tarda horas.
     """
-    frames = max(8, min(int(value or 48), 257))
-    return max(5, min(4 * int(round((frames - 1) / 4)) + 1, 257))
+    tope = 257
+    if int(cap or 0) > 0:
+        tope = min(tope, int(cap))
+    frames = max(8, min(int(value or 48), tope))
+    return max(5, min(4 * int(round((frames - 1) / 4)) + 1, tope))
 
 
 def _video_dims(req, spec: ModelSpec) -> tuple[int, int]:
@@ -931,7 +959,7 @@ def _run_high_quality_video(pipe, req, spec: ModelSpec, out_dir: str,
     """
     import numpy as np
 
-    frames = _video_frames(req.num_frames)
+    frames = _video_frames(req.num_frames, getattr(spec, "max_frames", 0) or 0)
     fps = max(1, int(req.fps or 24))
     width, height = _video_dims(req, spec)
     report(0.0, "GENERATING")
@@ -997,6 +1025,68 @@ def _run_high_quality_video(pipe, req, spec: ModelSpec, out_dir: str,
     return out_name
 
 
+def _upscale_source_image(req):
+    """Lee la imagen de entrada del job (`reference_image`).
+
+    El pedido viaja como JSON al proceso hijo, así que los bytes llegan en
+    base64. Se aceptan bytes y texto para no depender del transporte.
+    """
+    from io import BytesIO
+
+    from PIL import Image
+
+    raw = getattr(req, "reference_image", b"") or b""
+    if isinstance(raw, str):
+        raw = base64.b64decode(raw) if raw else b""
+    if not raw:
+        raise RuntimeError(
+            "el upscaler necesita una imagen de entrada y el job no la trae"
+        )
+    try:
+        image = Image.open(BytesIO(bytes(raw)))
+    except Exception as exc:  # noqa: BLE001 — imagen corrupta o formato raro
+        raise RuntimeError(f"la imagen de entrada no se pudo abrir: {exc}") from exc
+    return image.convert("RGB")
+
+
+def _run_upscale(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
+                 cancel, steps: int):
+    """Agranda la imagen del job 4x y la guarda como PNG."""
+    image = _upscale_source_image(req)
+    logger.info(
+        "[Factory] upscale %sx%s con %s (%s pasos)",
+        image.width, image.height, getattr(spec, "key", "") or spec.repo, steps,
+    )
+    report(20.0, "GENERATING")
+
+    def on_step_end(_p, step_index, _t, cb_kwargs):
+        if cancel.is_set():
+            raise _CancelledError()
+        report(20 + (min(step_index + 1, steps) / steps) * 68.0, "GENERATING")
+        return {}
+
+    kwargs = dict(
+        image=image,
+        prompt=req.prompt or "",
+        num_inference_steps=steps,
+    )
+    if spec.guidance_scale:
+        kwargs["guidance_scale"] = spec.guidance_scale
+    if _accepts_step_callback(pipe):
+        kwargs["callback_on_step_end"] = on_step_end
+
+    result = pipe(**kwargs)
+    out = result.images[0]
+    out_name = f"{req.job_id}.png"
+    report(92.0, "POSTPROCESSING")
+    out.save(os.path.join(out_dir, out_name), format="PNG")
+    logger.info(
+        "[Factory] upscale listo: %sx%s → %sx%s",
+        image.width, image.height, out.width, out.height,
+    )
+    return out_name
+
+
 def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
                cancel, steps: int):
     """Genera video real: frames decodificados del VAE + MP4 con imageio."""
@@ -1009,8 +1099,17 @@ def _run_video(pipe, req, spec: ModelSpec, out_dir: str, report: Callable,
             pipe, req, spec, out_dir, report, cancel, steps, family
         )
 
-    frames = _video_frames(req.num_frames)
+    frames = _video_frames(req.num_frames, getattr(spec, "max_frames", 0) or 0)
     fps = max(1, int(req.fps or 16))
+    pedidas = int(getattr(req, "num_frames", 0) or 0)
+    if pedidas and frames < pedidas:
+        # El clip sale más corto que lo pedido: se dice en el log con la
+        # duración real en segundos (el tope es del modelo, no del job).
+        logger.info(
+            "[Factory] frames recortados por %s: pedido %s, tope %s (%.1f s a %s fps)",
+            getattr(spec, "key", "") or spec.repo, pedidas, frames,
+            frames / float(fps), fps,
+        )
 
     marca = {"t": time.time()}
 
@@ -1271,6 +1370,22 @@ def active_hosts() -> list[str]:
         return [key for key, host in _HOSTS.items() if host.alive]
 
 
+def _reject_image_to_video(spec: ModelSpec) -> None:
+    """Un modelo image-to-video necesita un loader que pase la imagen inicial.
+
+    El pedido ya lleva `reference_image`, pero la factoría no sabe dársela a
+    `CogVideoXImageToVideoPipeline`: el job fallaría dentro de diffusers con un
+    TypeError confuso. Se dice acá, antes de cargar pesos, con el modelo y el
+    motivo. Sólo el modo `upscale` consume la imagen hoy.
+    """
+    if (spec.pipeline or "").lower() == "i2v":
+        raise RuntimeError(
+            f"'{spec.key}' es image-to-video y su loader todavía no está: la "
+            "factoría no le pasa la imagen de entrada al pipeline. Por ahora "
+            "usá un modelo de texto a video."
+        )
+
+
 def _validate_mode(spec: ModelSpec) -> None:
     """Un `mode` fuera de LOADERS es una spec mal declarada (engine diffusers
     con un modo que no es de difusión): se dice acá, con modelo y modo."""
@@ -1292,6 +1407,10 @@ def _request_payload(req) -> dict:
         "num_frames": int(getattr(req, "num_frames", 0) or 0),
         "fps": int(getattr(req, "fps", 0) or 0),
         "seed": int(getattr(req, "seed", 0) or 0),
+        # La imagen de entrada viaja en base64: el hijo la recibe por JSON.
+        "reference_image": base64.b64encode(
+            bytes(getattr(req, "reference_image", b"") or b"")
+        ).decode("ascii"),
     }
 
 
