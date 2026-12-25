@@ -43,6 +43,12 @@ APP_TITLE = "Synapta Worker"
 APP_VERSION = WORKER_VERSION
 FONT_FAMILY = "Segoe UI"
 
+# La pantalla «Listo» refresca los eventos del worker sola. El usuario puede
+# cambiar cada cuántos segundos (antes había un botón «Actualizar eventos»).
+EVENTS_REFRESH_SECS = 5
+EVENTS_REFRESH_MIN = 2
+EVENTS_REFRESH_MAX = 600
+
 # Colores del panel (dark-friendly, coherente con el front Synapta).
 BG = "#111827"
 CARD = "#1f2937"
@@ -81,6 +87,10 @@ class InstallerApp(tk.Tk):
         self.busy = False
         self._back_edited = False
         self.workdir = core.default_dir()
+        # Auto-refresco de eventos: un solo `after` vivo a la vez.
+        self._events_after: Optional[str] = None
+        self._last_log_text = ""
+        self._current_screen = "install"
 
         # Log en vivo: lo que imprime core (descargas, pip, doctor) llega
         # al cuadro de texto de la pantalla de instalación.
@@ -93,6 +103,7 @@ class InstallerApp(tk.Tk):
         self._build_header()
         self._build_screens()
         self._poll_queue()
+        self._schedule_events()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # Arranca mostrando install o status según lo que ya exista.
@@ -257,8 +268,22 @@ class InstallerApp(tk.Tk):
         self.done_log.pack(fill="both", expand=True, pady=(0, 8))
         logbtns = ttk.Frame(card, style="Card.TFrame")
         logbtns.pack(fill="x", pady=(0, 10))
-        ttk.Button(logbtns, text="Actualizar eventos",
-                   command=self.refresh_logs).pack(side="left", ipady=2)
+        # La lista se actualiza sola: en vez del botón «Actualizar eventos»
+        # el usuario elige cada cuántos segundos.
+        ttk.Label(logbtns, text="Actualizar cada",
+                  style="Muted.TLabel").pack(side="left")
+        self.events_secs = tk.IntVar(value=EVENTS_REFRESH_SECS)
+        self.events_spin = ttk.Spinbox(
+            logbtns, from_=EVENTS_REFRESH_MIN, to=EVENTS_REFRESH_MAX,
+            increment=1, width=4, textvariable=self.events_secs,
+            command=self._on_events_interval)
+        self.events_spin.pack(side="left", padx=(6, 0), ipady=2)
+        self.events_spin.bind("<KeyRelease>",
+                              lambda _e: self._on_events_interval())
+        self.events_spin.bind("<FocusOut>",
+                              lambda _e: self._on_events_interval())
+        ttk.Label(logbtns, text="s", style="Muted.TLabel").pack(
+            side="left", padx=(2, 0))
         ttk.Button(logbtns, text="Abrir carpeta de logs",
                    command=self.on_open_logs).pack(side="left", padx=(8, 0), ipady=2)
         ttk.Button(logbtns, text="Copiar diagnóstico",
@@ -291,6 +316,7 @@ class InstallerApp(tk.Tk):
 
     # ── navegación ───────────────────────────────────────────────
     def show(self, name: str) -> None:
+        self._current_screen = name
         self.screens[name].tkraise()
         if name == "done":
             self.refresh_done()
@@ -483,11 +509,54 @@ class InstallerApp(tk.Tk):
             text = core.worker_log_activity(self.workdir)
         except Exception as exc:  # noqa: BLE001 — mostrar, no romper
             text = f"no pude leer los logs: {exc}"
+        # Se refresca solo cada pocos segundos: si nada cambió no se toca el
+        # texto (no se pierde la selección ni el scroll del usuario).
+        if text == self._last_log_text:
+            return
+        self._last_log_text = text
         self.done_log.configure(state="normal")
         self.done_log.delete("1.0", "end")
         self.done_log.insert("end", text)
         self.done_log.see("end")
         self.done_log.configure(state="disabled")
+
+    # ── auto-refresco de eventos ─────────────────────────────────
+    def _events_interval_secs(self) -> int:
+        """Segundos entre refrescos, dentro del rango permitido."""
+        try:
+            secs = int(self.events_secs.get())
+        except (tk.TclError, ValueError):
+            secs = EVENTS_REFRESH_SECS
+        return max(EVENTS_REFRESH_MIN, min(EVENTS_REFRESH_MAX, secs))
+
+    def _on_events_interval(self) -> None:
+        """Normaliza el valor escrito y reprograma el refresco."""
+        secs = self._events_interval_secs()
+        try:
+            self.events_secs.set(secs)
+        except tk.TclError:
+            pass
+        self._schedule_events()
+
+    def _schedule_events(self) -> None:
+        if self._events_after is not None:
+            try:
+                self.after_cancel(self._events_after)
+            except tk.TclError:
+                pass
+        try:
+            self._events_after = self.after(
+                self._events_interval_secs() * 1000, self._auto_refresh_events)
+        except tk.TclError:
+            self._events_after = None
+
+    def _auto_refresh_events(self) -> None:
+        self._events_after = None
+        try:
+            if self._current_screen == "done":
+                self.refresh_logs()
+        finally:
+            self._schedule_events()
 
     def on_open_logs(self) -> None:
         import os as _os

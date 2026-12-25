@@ -84,6 +84,11 @@ PAYLOAD_URL = os.environ.get(
 # worker (para que las actualizaciones sigan yendo al mismo front).
 ORIGIN_FILE = "install-origin.json"
 
+# Instalación de desarrollo: ruta del repo desde el que se instaló. El worker
+# la lee al arrancar y refresca sus archivos (`sync_code_from_source`), así una
+# instalación en LOCALAPPDATA no se queda con el código viejo.
+SOURCE_FILE = "install-source.json"
+
 
 def _read_zone_host_url(path: str) -> str:
     """URL de origen que Windows guarda al bajar un archivo (HostUrl=...).
@@ -261,6 +266,96 @@ def _read_install_origin(workdir: Optional[Path] = None) -> str:
     return _origin_of(origin)
 
 
+def repo_root() -> Optional[Path]:
+    """Carpeta del repo cuando este código corre desde el árbol (no frozen).
+
+    Un instalador congelado (.exe) no tiene repo: sus archivos llegan en el
+    payload zip y se actualizan con el zip publicado.
+    """
+    if getattr(sys, "frozen", False):
+        return None
+    root = Path(__file__).resolve().parent.parent
+    return root if (root / "run.py").is_file() else None
+
+
+def remember_install_source(root: Optional[Path] = None,
+                            workdir: Optional[Path] = None) -> None:
+    """Guarda que esta instalación salió del repo `root`.
+
+    Con ese dato, `run.py` copia los archivos del repo en cada arranque y la
+    instalación de desarrollo nunca queda desfasada.
+    """
+    root = root or repo_root()
+    if root is None:
+        return
+    try:
+        wd = workdir or default_dir()
+        wd.mkdir(parents=True, exist_ok=True)
+        (wd / SOURCE_FILE).write_text(
+            json.dumps({"repo": str(Path(root).expanduser().resolve())}),
+            encoding="utf-8")
+        logger.debug("origen del código guardado: %s", root)
+    except OSError as exc:  # noqa: BLE001 — sólo afecta al sync de arranque
+        logger.debug("no pude guardar el repo de origen: %s", exc)
+
+
+def _read_install_source(workdir: Optional[Path] = None) -> Optional[Path]:
+    """Repo recordado en esa instalación, o None si no es de desarrollo."""
+    try:
+        path = (workdir or default_dir()) / SOURCE_FILE
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    repo = str(data.get("repo") or "") if isinstance(data, dict) else ""
+    if not repo:
+        return None
+    root = Path(repo).expanduser()
+    return root if (root / "run.py").is_file() else None
+
+
+def _payload_files(root: Path):
+    """(archivo, ruta relativa) del código, con los mismos filtros del zip."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS]
+        for fn in filenames:
+            if fn in EXCLUDE_FILES or any(fn.endswith(e) for e in EXCLUDE_EXTS):
+                continue
+            full = Path(dirpath) / fn
+            rel = full.relative_to(root).as_posix()
+            if rel in EXCLUDE_PATHS:
+                continue
+            yield full, rel
+
+
+def sync_code_from_source(workdir: Optional[Path] = None) -> int:
+    """Copia sobre la instalación los archivos del repo que cambiaron.
+
+    Devuelve cuántos archivos copió. Sin repo recordado no hace nada: el worker
+    del cliente se actualiza con el zip publicado (POST /worker/update). Nunca
+    lanza por un archivo ilegible; sólo avisa y sigue con el resto.
+    """
+    source = _read_install_source(workdir)
+    if source is None:
+        return 0
+    target = worker_dir(workdir or default_dir())
+    if not target.is_dir():
+        return 0
+    copied = 0
+    for src, rel in _payload_files(source):
+        dst = target / rel
+        try:
+            if dst.is_file() and dst.read_bytes() == src.read_bytes():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            copied += 1
+        except OSError as exc:  # noqa: BLE001 — un archivo no frena el arranque
+            logger.warning("no pude copiar %s: %s", rel, exc)
+    if copied:
+        logger.info("código sincronizado desde %s (%d archivos)", source, copied)
+    return copied
+
+
 def payload_url_default(workdir: Optional[Path] = None) -> str:
     """Zip publicado en el front de origen (si se conoce) o el de PAYLOAD_URL."""
     origin = detect_download_origin() or _read_install_origin(workdir)
@@ -288,6 +383,9 @@ EXCLUDE_DIRS = {
 EXCLUDE_EXTS = {".log", ".pyc", ".pyo", ".safetensors", ".ckpt", ".pth",
                 ".pt", ".bin", ".onnx", ".gguf"}
 EXCLUDE_FILES = {".env", ".env.local", "worker-err.log"}
+# Archivos con estado de ESTA máquina: copiarlos desde el repo rompería el
+# emparejamiento del worker instalado. La ruta es relativa a la raíz.
+EXCLUDE_PATHS = {"bridge/config.json"}
 
 
 def build_payload(repo_root: Path, dest: Path) -> int:
@@ -921,6 +1019,9 @@ def install(workdir: Optional[Path] = None,
 
     _extract_with_fallback(payload_source(payload), worker_dir(workdir),
                            payload_url=payload_url, workdir=workdir)
+    # Instalación de desarrollo: recordar el repo para que cada arranque del
+    # worker refresque sus archivos (ver `sync_code_from_source`).
+    remember_install_source(workdir=workdir)
     py = ensure_python(workdir)
     ensure_pip(py, workdir)
     install_deps(py, workdir)

@@ -121,6 +121,30 @@ logger = logging.getLogger("run")
 _normalize_ca_env()
 
 
+def _sync_installed_code() -> None:
+    """Refresca los archivos instalados desde el repo de origen.
+
+    Una instalación hecha desde el repo (desarrollo) guarda esa ruta en
+    `install-source.json`; sin esa marca no hace nada, porque el worker del
+    cliente se actualiza con el zip publicado. Corre ANTES de importar
+    `server`: los módulos que se importen después ya son los nuevos.
+    """
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from installer.core import sync_code_from_source
+    except Exception as exc:  # noqa: BLE001 — payload viejo sin installer/
+        logger.debug("[run] sin sync de código: %s", exc)
+        return
+    try:
+        copied = sync_code_from_source()
+    except Exception as exc:  # noqa: BLE001 — nunca frena el arranque
+        logger.warning("[run] no pude sincronizar el código del repo: %s", exc)
+        return
+    if copied:
+        logger.info("[run] %d archivos actualizados desde el repo de origen",
+                    copied)
+
+
 def _start_bridge_agent() -> "threading.Thread | None":
     """Arranca el agente bridge si hay config; devuelve el thread (o None)."""
     from bridge import config
@@ -140,6 +164,7 @@ def _start_bridge_agent() -> "threading.Thread | None":
 
 
 def main() -> int:
+    _sync_installed_code()
     import server  # después de .env para que OUTPUT_DIR lea el env correcto
 
     agent_thread = _start_bridge_agent()

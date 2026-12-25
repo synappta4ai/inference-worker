@@ -11,8 +11,10 @@
 # Dockerfile) porque en PyPI los wheels de Windows son CPU-only.
 
 # gRPC
-grpcio==1.84.0
-grpcio-tools==1.84.0
+# 1.86.1: el código generado por grpcio-tools 1.86 se niega a arrancar con
+# versiones anteriores (inference_pb2_grpc.py compara en tiempo de import).
+grpcio==1.86.1
+grpcio-tools==1.86.1
 protobuf>=5.29.3
 
 # IA core
