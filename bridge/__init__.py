@@ -84,4 +84,8 @@ Piezas:
 # 0.2.31: el video respeta el tamaño pedido (antes 480p se generaba a 704p).
 # 0.2.32: el instalador de Windows lleva la versión en el nombre
 # (SynaptaWorker-Setup-0.2.32.exe).
-BRIDGE_VERSION = "0.2.33"
+# 0.2.34: video HQ real con diffusers 0.43: Pika H3 Flex, su LoRA Turbo y
+# Singularity V3 (ref2va), más Stable Video Diffusion XT y Wan 2.1 VACE.
+# El catálogo declara `tasks` por modelo (text-to-image, image-to-video, ...)
+# y el panel de GPU muestra todas las tareas de cada uno.
+BRIDGE_VERSION = "0.2.34"
